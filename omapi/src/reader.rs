@@ -17,16 +17,19 @@
 
 use crate::{
     access_enforcer::AccessEnforcer,
-    ara::ApduAccessRule,
-    system_services::{SystemServices, WaitForReader},
+    ara::{ApduAccessRule, ApduHeader},
+    system_services::{SeSecurityProfile, SystemServices, WaitForReader},
     terminal::{ApduResponse, ChannelId, SendSelectOnClose, Terminal},
     utils::{binder_exception, service_specific_exception,
-        ServiceSpecificException::{IoError, SecureElementNotPresent}
+        ServiceSpecificException::{IoError, SecureElementNotPresent},
      },
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElementCallback::{
-    BnSecureElementCallback, ISecureElementCallback};
-use binder::{BinderFeatures, ExceptionCode::{SERVICE_SPECIFIC, ILLEGAL_STATE}, Result, Status, Strong};
+    BnSecureElementCallback, ISecureElementCallback,
+};
+use binder::{
+    BinderFeatures, ExceptionCode::{ILLEGAL_STATE, SECURITY, SERVICE_SPECIFIC}, Result, Status, Strong,
+};
 use log::{debug, error, info, trace};
 use std::{
     collections::HashMap,
@@ -35,6 +38,33 @@ use std::{
 
 #[cfg(test)]
 mod test;
+
+/// [`AccessPolicy`] describes the access for a particular caller to a particular applet.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AccessPolicy {
+    /// [`AccessPolicy::Normal`] access is defined by ARA rules, and may include restrictions on
+    /// the set of allowed APDUs, as indicated by the contained [`ApduAccessRule`].
+    Normal(ApduAccessRule),
+    /// [`AccessPolicy::PrivilegedCaller`] access is for clients with the
+    /// "SECURE_ELEMENT_PRIVILEGED_OPERATION" permission.  They can access all applets and reset
+    /// the SE.
+    PrivilegedCaller,
+}
+
+impl AccessPolicy {
+    /// Returns true iff the caller is allowed to send APDUs with the specified header.
+    pub fn allow_apdu(&self, apdu_header: &ApduHeader) -> bool {
+        match self {
+            AccessPolicy::Normal(apdu_access_rule) => apdu_access_rule.allow_apdu(apdu_header),
+            AccessPolicy::PrivilegedCaller => true,
+        }
+    }
+
+    /// Returns true iff the caller has access to all applets and to reset the SE.
+    pub fn privileged_caller(&self) -> bool {
+        matches!(self, AccessPolicy::PrivilegedCaller)
+    }
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SessionId(pub u64);
@@ -128,7 +158,7 @@ impl Reader {
         session_id: SessionId,
         aid: &[u8],
         p2: i8,
-    ) -> Result<(Option<ChannelId>, ApduAccessRule)> {
+    ) -> Result<(Option<ChannelId>, AccessPolicy)> {
         self.open_channel_internal(ChannelType::Basic, session_id, aid, p2)
             .inspect_err(|err| self.close_on_ioerror(err))
     }
@@ -138,7 +168,7 @@ impl Reader {
         session_id: SessionId,
         aid: &[u8],
         p2: i8,
-    ) -> Result<(Option<ChannelId>, ApduAccessRule)> {
+    ) -> Result<(Option<ChannelId>, AccessPolicy)> {
         self.open_channel_internal(ChannelType::Logical, session_id, aid, p2)
             .inspect_err(|err| self.close_on_ioerror(err))
     }
@@ -216,9 +246,13 @@ impl Reader {
         !self.sessions.contains_key(&session_id)
     }
 
-    pub fn reset(&self) -> bool {
+    /// Reset (reboot, essentially) the SE.
+    pub fn reset(&self) -> Result<bool> {
+        if !self.system_services.is_caller_privileged()? {
+            return binder_exception(SECURITY, "Caller is not authorized to reset SE");
+        }
         // TODO: Find out whether this needs to clean up sessions/channels.
-        self.terminal.reset()
+        Ok(self.terminal.reset())
     }
 
     fn open_channel_internal(
@@ -227,7 +261,7 @@ impl Reader {
         session_id: SessionId,
         aid: &[u8],
         p2: i8,
-    ) -> Result<(Option<ChannelId>, ApduAccessRule)> {
+    ) -> Result<(Option<ChannelId>, AccessPolicy)> {
         let policy = self.get_access_policy(aid)?;
         let channel_id = match channel_type {
             ChannelType::Basic => self.terminal.open_basic_channel(aid, p2)?,
@@ -256,11 +290,11 @@ impl Reader {
 
         self.terminal.set_connected(connected);
 
-        // The Java OMAPI service starts the process of initializing the access enforcer here,
-        // reading rules from the ARA applet.  We instead defer reading of rules to the first app
-        // that tries to talk to the SE which isn't authorized by platform rules.  This is because
-        // the first apps that try to use the SE are probably authorized by platform rules and
-        // there's no reason to make the SE busy and block them while the ARA rules are read.
+        // The Java OMAPI service starts the process of initializing the access enforcer when
+        // onStateChange() occurs, reading rules from the ARA applet.  We instead defer reading of
+        // rules to the first app that tries to talk to the SE which isn't authorized by platform
+        // rules.  This is because the first apps that try to use the SE are probably authorized
+        // by platform rules and there's no reason to make them wait while SE rules are read.
         //
         // Note that the Java service doesn't even start running until the first app tries to use
         // it, meaning the first such app always has to wait for rules to be read so this
@@ -270,37 +304,43 @@ impl Reader {
         self.access_enforcer.reset();
     }
 
-    fn get_access_policy(&mut self, aid: &[u8]) -> Result<ApduAccessRule> {
+    fn get_access_policy(&mut self, aid: &[u8]) -> Result<AccessPolicy> {
         let client_id = self.system_services.get_client_id()?;
+        if self.system_services.is_caller_privileged()? {
+            trace!("Caller is privileged, allowing all APDUs, to all applets");
+            return Ok(AccessPolicy::PrivilegedCaller);
+        }
 
         // Special case:  If we haven't read the applet rules yet but the platform rules allow
         // the access, use that result without waiting to read ARA rules.
         if !self.access_enforcer.have_applet_rules() {
             trace!("No applet rules, checking platform rules.");
-            if let Ok(policy) = self.access_enforcer.get_policy(aid, &client_id) {
+            if let Ok(apdu_policy) = self.access_enforcer.get_policy(aid, &client_id) {
                 trace!("Platform rules allowed");
-                return Ok(policy.clone());
+                return Ok(AccessPolicy::Normal(apdu_policy.clone()));
             }
             trace!("Platform rules didn't allow");
         }
 
         // Normal case: Update the rule cache before retrieving policy.
         self.update_rules()?;
-        self.access_enforcer.get_policy(aid, &client_id)
+        Ok(AccessPolicy::Normal(self.access_enforcer.get_policy(aid, &client_id)?))
     }
 
     /// Update the rule cache.    In most cases this is relatively quick, requiring one APDU
     /// exchange to check that the refresh tag has not changed.  If the rules have changed, it
     /// will take longer.
     fn update_rules(&mut self) -> Result<()> {
-        // The AccessEnforcer copy is a workaround for the borrow checker's conservatism.  It
-        // won't let us borrow both reader.terminal and reader.access_enforcer at the same time
-        // because that would be two mutable borrows of (parts of) reader.  Instead, we clone
-        // reader.access_enforcer, update the new copy, then move it into reader.  This isn't
-        // terribly efficient.
-        let mut access_enforcer = self.access_enforcer.clone();
-        access_enforcer.update_rule_cache(&mut self.terminal)?;
-        self.access_enforcer = access_enforcer;
+        // The AccessEnforcer swapping is a workaround for the borrow checker's conservatism.
+        let mut tmp = AccessEnforcer::new(
+            // Security profile values don't matter; this is just a placeholder.
+            SeSecurityProfile { full_access: true, use_ara_applet: false },
+            vec![],
+        );
+        std::mem::swap(&mut self.access_enforcer, &mut tmp);
+        tmp.update_rule_cache(&mut self.terminal)?;
+        std::mem::swap(&mut self.access_enforcer, &mut tmp);
+
         Ok(())
     }
 
