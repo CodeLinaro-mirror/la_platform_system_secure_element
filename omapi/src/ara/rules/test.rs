@@ -1700,7 +1700,7 @@ pub fn match_package(pkg_name: &str) -> Object<'_> {
     Object::new(Tag::PkgRefDo, Value::Primitive(pkg_name.as_bytes()))
 }
 
-pub fn match_app_sha1(app: &DeviceAppId) -> Object {
+pub fn match_app_sha1(app: &DeviceAppId) -> Object<'_> {
     match app {
         DeviceAppId::Apk { sha256s: _, sha1s, package_names: _ } => {
             Object::new(Tag::DeviceAppIdRefDo, Value::Primitive(&sha1s[0].0))
@@ -1709,7 +1709,7 @@ pub fn match_app_sha1(app: &DeviceAppId) -> Object {
     }
 }
 
-pub fn match_uuid(app: &DeviceAppId) -> Object {
+pub fn match_uuid(app: &DeviceAppId) -> Object<'_> {
     match app {
         DeviceAppId::Apk { sha256s: _, sha1s: _, package_names: _ } => unreachable!(),
         DeviceAppId::SystemComponent { uuids } => {
@@ -1737,7 +1737,7 @@ pub fn apdu_access_never() -> Option<Object<'static>> {
     Some(Object::new(Tag::ApduArDo, Value::Primitive(&[0x00])))
 }
 
-pub fn apdu_access_filtered(filters: &[u8]) -> Option<Object> {
+pub fn apdu_access_filtered(filters: &[u8]) -> Option<Object<'_>> {
     Some(Object::new(Tag::ApduArDo, Value::Primitive(filters)))
 }
 
