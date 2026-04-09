@@ -89,7 +89,7 @@ pub fn create_exception_status(exception_code: ExceptionCode, message: &str) -> 
 /// "log_sensitive_data" feature is enabled or because we're building in a test configuration.
 #[macro_export]
 macro_rules! sensitive {
-    ($fmt:expr $(, $args:expr)* ) => {
+    ($fmt:expr_2021 $(, $args:expr_2021)* ) => {
         #[cfg(any(feature = "log_sensitive_data", test))]
             trace!($fmt $(, $args)*);
         }

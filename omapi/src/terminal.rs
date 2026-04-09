@@ -124,12 +124,13 @@ impl Terminal {
 
     /// Reset the SE.
     pub fn reset(&self) -> bool {
-        if let Err(e) = self.se_hal.reset() {
-            error!("Got error {e} resetting SE {}.", self.name);
-            // The Java implementation doesn't propagate the error, so we don't either.
-            false
-        } else {
-            true
+        match self.se_hal.reset() {
+            Err(e) => {
+                error!("Got error {e} resetting SE {}.", self.name);
+                // The Java implementation doesn't propagate the error, so we don't either.
+                false
+            }
+            _ => true,
         }
     }
 
@@ -312,10 +313,15 @@ impl Terminal {
         if send_select.0 && id.is_basic() {
             let apdu = Apdu::create_select_default_on_basic();
 
-            if let Err(e) = self.transmit_and_get_response(apdu) {
-                error!("Error trying to select default applet on basic channel during close: {e}");
-            } else {
-                self.is_default_app_selected_on_basic_channel = true;
+            match self.transmit_and_get_response(apdu) {
+                Err(e) => {
+                    error!(
+                        "Error trying to select default applet on basic channel during close: {e}"
+                    );
+                }
+                _ => {
+                    self.is_default_app_selected_on_basic_channel = true;
+                }
             }
         }
 

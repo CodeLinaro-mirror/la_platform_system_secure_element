@@ -570,7 +570,10 @@ fn expect_default_select(mock_se: &mut MockISecureElement) {
     mock_se.expect_transmit().with(mp::eq(SELECT_DEFAULT_APDU)).returning(|_| Ok(vec![0x90, 0x00]));
 }
 
-fn binder_status(code: ExceptionCode, description: &str) -> impl Fn(&'_ binder::Status) -> bool {
+fn binder_status(
+    code: ExceptionCode,
+    description: &str,
+) -> impl Fn(&'_ binder::Status) -> bool + use<> {
     let description = description.to_owned();
     move |s: &binder::Status| {
         s.exception_code() == code && s.get_description().contains(&description)
