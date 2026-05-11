@@ -27,7 +27,7 @@ use android_se_omapi::aidl::android::se::omapi::{
 };
 use binder::{
     BinderFeatures, DeathRecipient,
-    ExceptionCode::{ILLEGAL_ARGUMENT, SECURITY, UNSUPPORTED_OPERATION},
+    ExceptionCode::{ILLEGAL_ARGUMENT, SECURITY},
     IBinder, Result, Strong, ThreadState,
 };
 use log::{error, trace};
@@ -137,8 +137,8 @@ impl ISecureElementChannel for AidlChannel {
     }
 
     fn selectNext(&self) -> Result<bool> {
-        // TODO: Implement this.
-        binder_exception(UNSUPPORTED_OPERATION, "TODO")
+        self.trace_caller("selectNext");
+        self.reader.lock().unwrap().select_next_on_channel(self.id).trace("selectNext")
     }
 }
 

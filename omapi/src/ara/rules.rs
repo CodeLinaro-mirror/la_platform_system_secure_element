@@ -1065,6 +1065,13 @@ impl ConvertibleFromTlv for PermissionRule {
 
 pub struct ApduHeader([u8; APDU_HEADER_LEN]);
 
+impl ApduHeader {
+    /// Create a header for a SELECT [Next] APDU.
+    #[allow(dead_code)]
+    pub fn new_select_next() -> Self {
+        ApduHeader([0x00, 0xA4, 0x02, 0x00])
+    }
+}
 impl From<[u8; 4]> for ApduHeader {
     fn from(array: [u8; 4]) -> Self {
         ApduHeader(array)

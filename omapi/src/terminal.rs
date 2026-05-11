@@ -201,6 +201,23 @@ impl Terminal {
         Ok(Some(channel_id))
     }
 
+    /// Select the next applet with the same AID on the specified channel.
+    pub fn select_next(&mut self, channel_id: ChannelId, aid: &[u8]) -> Result<bool> {
+        trace!("select_next() on channel {} for AID {}", channel_id, hex::encode(aid));
+
+        let mut apdu = vec![0x00, 0xA4, 0x04, 0x02, aid.len() as u8];
+        apdu.extend_from_slice(aid);
+
+        let response = self.transmit(channel_id, &apdu, true)?;
+
+        if response.successful() {
+            self.channels.insert(channel_id, SelectResponse(response.non_zeroizing_vec()));
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     /// Get the response returned by the SELECT command sent when the specified channel was
     /// opened, if any.
     pub fn select_response(&self, channel_id: ChannelId) -> Option<&[u8]> {

@@ -90,6 +90,7 @@ pub struct Reader {
     session_id_counter: u64,
     client_channel_id_counter: u64,
     client_channel_id_map: HashMap<ClientChannelId, ChannelId>,
+    client_channel_aid_map: HashMap<ClientChannelId, Vec<u8>>,
 }
 
 impl Reader {
@@ -113,6 +114,7 @@ impl Reader {
             session_id_counter: 0,
             client_channel_id_counter: 0,
             client_channel_id_map: HashMap::new(),
+            client_channel_aid_map: HashMap::new(),
         }));
 
         // The call to [`ISecureElement::init()`] might invoke the callback synchronously (but
@@ -211,6 +213,18 @@ impl Reader {
             .inspect_err(|e| self.close_on_ioerror(e))
     }
 
+    /// Select the next applet with the same AID on the specified channel.
+    pub fn select_next_on_channel(&mut self, client_channel_id: ClientChannelId) -> Result<bool> {
+        let channel_id = self.client_channel_id_map.get(&client_channel_id);
+        let Some(channel_id) = channel_id else {
+            return binder_exception(ILLEGAL_STATE, &format!("{client_channel_id:?} is closed."));
+        };
+        let aid = self.client_channel_aid_map.get(&client_channel_id).ok_or_else(|| {
+            Status::new_exception_str(ILLEGAL_STATE, Some("AID not found for channel"))
+        })?;
+        self.terminal.select_next(*channel_id, aid).inspect_err(|e| self.close_on_ioerror(e))
+    }
+
     /// Close the specified channel, first selecting the default applet if the channel is
     /// [`ChannelId::BASIC`] and `send_select` is `true`.
     pub fn close_channel(
@@ -221,6 +235,7 @@ impl Reader {
         self.sessions.iter_mut().for_each(|(_, client_channel_ids)| {
             client_channel_ids.retain(|id| *id != client_channel_id)
         });
+        self.client_channel_aid_map.remove(&client_channel_id);
         if let Some(channel_id) = self.client_channel_id_map.remove(&client_channel_id) {
             self.terminal.close_channel(channel_id, send_select)
         } else {
@@ -304,6 +319,7 @@ impl Reader {
             };
             let client_channel_id = ClientChannelId(self.client_channel_id_counter);
             self.client_channel_id_map.insert(client_channel_id, channel_id);
+            self.client_channel_aid_map.insert(client_channel_id, aid.to_vec());
             session.push(client_channel_id);
             self.client_channel_id_counter =
                 self.client_channel_id_counter.checked_add(1).ok_or_else(|| {

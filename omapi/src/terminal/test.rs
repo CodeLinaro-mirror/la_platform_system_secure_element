@@ -233,6 +233,33 @@ fn transmit_apdu() -> Result<()> {
 }
 
 #[gtest]
+fn select_next() -> Result<()> {
+    init();
+
+    let aid = vec![0xA0, 0x00];
+    let expected_apdu = vec![0x01, 0xA4, 0x04, 0x02, 0x02, 0xA0, 0x00];
+
+    let se_binder = build_mock_se(|mock_se| {
+        mock_se.expect_openLogicalChannel().times(1).returning(|_, _| {
+            Ok(LogicalChannelResponse {
+                channelNumber: 1,
+                selectResponse: "ats".as_bytes().to_vec(),
+            })
+        });
+        mock_se.expect_transmit().with(mp::eq(expected_apdu)).returning(|_| Ok(vec![0x90, 0x00]));
+    });
+
+    let mut terminal = Terminal::new("se_name", se_binder)?;
+    terminal.set_connected(true);
+
+    let channel_id = terminal.open_logical_channel(&[], 0x00)?.unwrap();
+    let success = terminal.select_next(channel_id, &aid)?;
+    assert!(success);
+
+    Ok(())
+}
+
+#[gtest]
 fn transmit_on_closed_channel() -> Result<()> {
     init();
 
