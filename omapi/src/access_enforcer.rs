@@ -229,7 +229,7 @@ impl AccessEnforcer {
         let applet_id = AppletId::new(aid);
 
         let policy = self.rules.get_apdu_rule(&app_id, &applet_id);
-        if *policy == ApduAccessRule::Never {
+        if policy == ApduAccessRule::Never {
             debug!("Access denied for AID {} with caller info {client_id}", hex::encode(aid));
             binder_exception(SECURITY, "APDU access disallowed by policy")
         } else {

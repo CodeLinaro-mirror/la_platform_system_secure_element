@@ -160,6 +160,24 @@ fn test_apdu_filter_set() -> Result<()> {
 }
 
 #[gtest]
+fn test_applet_ref_exact_matching() -> Result<()> {
+    init();
+
+    let rule_aid = vec![0xA0, 0x00];
+    let applet_ref = AppletRef::SpecificApplet(rule_aid.clone());
+
+    let same_aid = AppletId::Aid(&[0xA0, 0x00]);
+    let longer_aid = AppletId::Aid(&[0xA0, 0x00, 0x01, 0x02]);
+    let different_aid = AppletId::Aid(&[0xA0, 0x01]);
+
+    assert!(applet_ref.matches(&same_aid));
+    assert!(!applet_ref.matches(&longer_aid));
+    assert!(!applet_ref.matches(&different_aid));
+
+    Ok(())
+}
+
+#[gtest]
 fn test_invalid_apdu_filter_set() -> Result<()> {
     init();
 
@@ -245,11 +263,11 @@ fn test_invalid_apdu_rule() -> Result<()> {
         .to_string()
         .contains("Invalid content Constructed"));
 
-    // Can't be empty
-    assert!(ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Primitive(&[])))
-        .unwrap_err()
-        .to_string()
-        .contains("No data"));
+    // Allowed to be empty, defaults to Never
+    assert_eq!(
+        ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Primitive(&[]))).unwrap(),
+        ApduAccessRule::Never
+    );
 
     // Invalid single-byte value:
     assert!(ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Primitive(&[2])))
@@ -257,11 +275,11 @@ fn test_invalid_apdu_rule() -> Result<()> {
         .to_string()
         .contains("Invalid data byte"));
 
-    // Invalid filter
+    // Invalid filter length
     assert!(ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Primitive(&[2, 3])))
         .unwrap_err()
         .to_string()
-        .contains("Invalid ApduFilters"));
+        .contains("Invalid ApduFilters in data"));
 
     Ok(())
 }
@@ -495,10 +513,10 @@ fn test_empty_rule_set() -> Result<()> {
     let tlv = Object::new(Tag::ResponseAllRefArDo, Value::Empty);
 
     let rule_set = RuleSet::new(build_rules_from_ara_m_tlv(tlv)?);
-    assert!(rule_set.rules.is_empty());
+    assert!(rule_set.is_empty());
 
     assert_eq!(
-        *rule_set.get_apdu_rule(
+        rule_set.get_apdu_rule(
             &DeviceAppId::new_apk(vec![[0; 32].into()], vec![], vec![]),
             &AppletId::new(&[])
         ),
@@ -668,109 +686,109 @@ fn test_ara_m_zen_rule_set() -> Result<()> {
 
     // App0 has access to default-selected applet and applet4
     let test_app = &app0;
-    assert_eq!(*rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet0));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet1));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet2));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet3));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Always);
     assert!(!rules.check_nfc(test_app, applet4));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet5));
-    assert_eq!(*rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, &AppletId::DefaultApplet));
 
     // App1 can also get applet1 NFC events and send INS 0xA0 APDUs to applet2
     let test_app = &app1;
-    assert_eq!(*rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet0));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
     assert!(rules.check_nfc(test_app, applet1));
     let apdu_rule = rules.get_apdu_rule(test_app, applet2);
     assert!(apdu_rule.allow_apdu(&[0x00, 0xA0, 0x01, 0x05].into()));
     assert!(apdu_rule.allow_apdu(&[0x0F, 0xA0, 0x02, 0x09].into()));
     assert!(!apdu_rule.allow_apdu(&[0x00, 0xA1, 0x01, 0x05].into()));
     assert!(!rules.check_nfc(test_app, applet2));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet3));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet4));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet5));
-    assert_eq!(*rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, &AppletId::DefaultApplet));
 
     // App2 has no special access, should be denied everything except applet0 (which is
     // open-access).
     let test_app = &app2;
-    assert_eq!(*rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet0));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet1));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet2));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet3));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet4));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet5));
-    assert_eq!(*rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, &AppletId::DefaultApplet));
 
     // App3 has APDU access to everything; NFC access is default for the APDU ALWAYS case,
     // which per Annex G is ALWAYS.
     let test_app = &app3;
-    assert_eq!(*rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet0));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, applet1));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, applet2));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
+    assert!(!rules.check_nfc(test_app, applet1));
+    assert_eq!(rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Never);
+    assert!(!rules.check_nfc(test_app, applet2));
+    assert_eq!(rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet3));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet4));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet5));
-    assert_eq!(*rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, &AppletId::DefaultApplet));
+    assert_eq!(rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Never);
+    assert!(!rules.check_nfc(test_app, &AppletId::DefaultApplet));
 
     // App4 has carrier access (meaning access to everything), with the correct package name.
     let test_app = &app4;
-    assert_eq!(*rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet0));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet1));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet2));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet3));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet4));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet5));
-    assert_eq!(*rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, &AppletId::DefaultApplet));
 
     // App5 has access to applet4, APDU only, and applet0, which is open access.
     let test_app = &app5;
-    assert_eq!(*rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet0));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet1));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Always);
     assert!(!rules.check_nfc(test_app, applet2));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet3));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet4));
-    assert_eq!(*rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, applet5));
-    assert_eq!(*rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, &AppletId::DefaultApplet));
 
     Ok(())
@@ -813,11 +831,14 @@ fn check_sha_256_masks_sha1(
         access_rule(apdu_access_filtered(&filter1), nfc_access_never()),
     );
 
+    let mut filter0_and_1 = filter0.to_vec();
+    filter0_and_1.extend_from_slice(&filter1);
+
     // With only the sha1 rule, we should get filter0 & NFC allowed
     let rules =
         RuleSet::new(build_rules_from_ara_m_tlv(rule_set(vec![sha1_rule_w_filter_0.clone()]))?);
     assert_eq!(
-        *rules.get_apdu_rule(&app, &applet),
+        rules.get_apdu_rule(&app, &applet),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter0)?)
     );
     assert!(rules.check_nfc(&app, &applet),);
@@ -826,7 +847,7 @@ fn check_sha_256_masks_sha1(
     let rules =
         RuleSet::new(build_rules_from_ara_m_tlv(rule_set(vec![sha256_rule_w_filter_1.clone()]))?);
     assert_eq!(
-        *rules.get_apdu_rule(&app, &applet),
+        rules.get_apdu_rule(&app, &applet),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter1)?)
     );
     assert!(!rules.check_nfc(&app, &applet),);
@@ -837,8 +858,8 @@ fn check_sha_256_masks_sha1(
         sha1_rule_w_filter_0.clone(),
     ]))?);
     assert_eq!(
-        *rules.get_apdu_rule(&app, &applet),
-        ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter1)?)
+        rules.get_apdu_rule(&app, &applet),
+        ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter0_and_1)?)
     );
     assert!(!rules.check_nfc(&app, &applet),);
 
@@ -848,8 +869,8 @@ fn check_sha_256_masks_sha1(
         sha256_rule_w_filter_1.clone(),
     ]))?);
     assert_eq!(
-        *rules.get_apdu_rule(&app, &applet),
-        ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter1)?)
+        rules.get_apdu_rule(&app, &applet),
+        ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter0_and_1)?)
     );
     assert!(!rules.check_nfc(&app, &applet),);
 
@@ -884,19 +905,19 @@ fn test_low_rules_mask_least_rules() -> Result<()> {
     // With only the low rule, we should get filter0 for app1 and NEVER for app2.
     let rules = RuleSet::new(build_rules_from_ara_m_tlv(rule_set(vec![low_rule.clone()]))?);
     assert_eq!(
-        *rules.get_apdu_rule(&app1, &applet),
+        rules.get_apdu_rule(&app1, &applet),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter0)?)
     );
-    assert_eq!(*rules.get_apdu_rule(&app2, &applet), ApduAccessRule::Never,);
+    assert_eq!(rules.get_apdu_rule(&app2, &applet), ApduAccessRule::Never,);
 
     // With only the least rule, we should get filter1 for both apps.
     let rules = RuleSet::new(build_rules_from_ara_m_tlv(rule_set(vec![least_rule.clone()]))?);
     assert_eq!(
-        *rules.get_apdu_rule(&app1, &applet),
+        rules.get_apdu_rule(&app1, &applet),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter1)?)
     );
     assert_eq!(
-        *rules.get_apdu_rule(&app2, &applet),
+        rules.get_apdu_rule(&app2, &applet),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter1)?)
     );
 
@@ -908,10 +929,10 @@ fn test_low_rules_mask_least_rules() -> Result<()> {
         low_rule.clone(),
     ]))?);
     assert_eq!(
-        *rules.get_apdu_rule(&app1, &applet),
+        rules.get_apdu_rule(&app1, &applet),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter0)?)
     );
-    assert_eq!(*rules.get_apdu_rule(&app2, &applet), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(&app2, &applet), ApduAccessRule::Never);
 
     // Rule order doesn't matter.
     let rules = RuleSet::new(build_rules_from_ara_m_tlv(rule_set(vec![
@@ -919,10 +940,10 @@ fn test_low_rules_mask_least_rules() -> Result<()> {
         least_rule.clone(),
     ]))?);
     assert_eq!(
-        *rules.get_apdu_rule(&app1, &applet),
+        rules.get_apdu_rule(&app1, &applet),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&filter0)?)
     );
-    assert_eq!(*rules.get_apdu_rule(&app2, &applet), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(&app2, &applet), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1056,8 +1077,8 @@ fn test_gp_doc_test_case_1() -> Result<()> {
     )]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
     // Doc doesn't say what NFC access should be.
 
     assert!(rules.get_apdu_rule(app1, applet1).allow_apdu(&[0; 4].into()));
@@ -1088,10 +1109,10 @@ fn test_gp_doc_test_case_2() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1112,10 +1133,10 @@ fn test_gp_doc_test_case_3() -> Result<()> {
     )]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1142,10 +1163,10 @@ fn test_gp_doc_test_case_4() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1167,12 +1188,12 @@ fn test_gp_doc_test_case_5() -> Result<()> {
     trace!("{rules:?}");
 
     assert_eq!(
-        *rules.get_apdu_rule(app1, applet1),
+        rules.get_apdu_rule(app1, applet1),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&[1; 8])?)
     );
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1204,15 +1225,15 @@ fn test_gp_doc_test_case_6() -> Result<()> {
     ]))?);
     trace!("{rules:#?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
     assert_eq!(
-        *rules.get_apdu_rule(app2, applet2),
+        rules.get_apdu_rule(app2, applet2),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&[1; 8])?)
     );
-    assert_eq!(*rules.get_apdu_rule(app1, applet3), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet3), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app1, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet3), ApduAccessRule::Always);
 
     Ok(())
 }
@@ -1239,13 +1260,13 @@ fn test_gp_doc_test_case_7() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
     assert_eq!(
-        *rules.get_apdu_rule(app2, applet1),
+        rules.get_apdu_rule(app2, applet1),
         ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&[1; 8])?)
     );
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1272,10 +1293,10 @@ fn test_gp_doc_test_case_9() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1302,10 +1323,10 @@ fn test_gp_doc_test_case_10() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1332,10 +1353,10 @@ fn test_gp_doc_test_case_11() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1362,10 +1383,10 @@ fn test_gp_doc_test_case_12() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1386,10 +1407,10 @@ fn test_gp_doc_test_case_13() -> Result<()> {
     )]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Always);
 
     Ok(())
 }
@@ -1416,10 +1437,10 @@ fn test_gp_doc_test_case_14() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1451,12 +1472,12 @@ fn test_gp_doc_test_case_15() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app1, applet3), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app1, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet3), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1500,12 +1521,12 @@ fn test_gp_doc_test_case_16() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app1, applet3), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet3), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1575,20 +1596,20 @@ fn test_gp_doc_test_case_17() -> Result<()> {
     ]))?);
     trace!("{rules:?}");
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app3, applet1), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app4, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app2, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app3, applet1), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app4, applet1), ApduAccessRule::Never);
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet2), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app3, applet2), ApduAccessRule::Never);
-    assert_eq!(*rules.get_apdu_rule(app4, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet2), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app3, applet2), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app4, applet2), ApduAccessRule::Never);
 
-    assert_eq!(*rules.get_apdu_rule(app1, applet3), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app2, applet3), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app3, applet3), ApduAccessRule::Always);
-    assert_eq!(*rules.get_apdu_rule(app4, applet3), ApduAccessRule::Never);
+    assert_eq!(rules.get_apdu_rule(app1, applet3), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app2, applet3), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app3, applet3), ApduAccessRule::Always);
+    assert_eq!(rules.get_apdu_rule(app4, applet3), ApduAccessRule::Never);
 
     Ok(())
 }
@@ -1668,6 +1689,69 @@ fn text_xml_rules() -> Result<()> {
     Ok(())
 }
 
+#[gtest]
+fn test_from_legacy_arf_data_primitive_filters() -> Result<()> {
+    init();
+    // Tag 0x04 (primitive filter), Length 8, Value [0, 1, 2, 3, 4, 5, 6, 7]
+    let data = vec![0x04, 0x08, 0, 1, 2, 3, 4, 5, 6, 7];
+    let rule = ApduAccessRule::from_data(&data)?;
+
+    assert!(matches!(rule, ApduAccessRule::PartialAllow(_)));
+    assert_eq!(
+        rule,
+        ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&[0, 1, 2, 3, 4, 5, 6, 7])?)
+    );
+
+    Ok(())
+}
+
+#[gtest]
+fn test_from_legacy_arf_data_constructed_filters() -> Result<()> {
+    init();
+    // Tag 0xA1 (constructed filter container), Length 10
+    //   Nested Tag 0x04 (filter), Length 8, Value [9, 8, 7, 6, 5, 4, 3, 2]
+    let data = vec![0xA1, 0x0A, 0x04, 0x08, 9, 8, 7, 6, 5, 4, 3, 2];
+    let rule = ApduAccessRule::from_data(&data)?;
+
+    assert!(matches!(rule, ApduAccessRule::PartialAllow(_)));
+    assert_eq!(
+        rule,
+        ApduAccessRule::PartialAllow(ApduFilterSet::from_data(&[9, 8, 7, 6, 5, 4, 3, 2])?)
+    );
+
+    Ok(())
+}
+
+#[gtest]
+fn test_from_legacy_arf_data_shorthand_permission() -> Result<()> {
+    init();
+    // Tag 0x80 (legacy permission tag), Length 1, Value 1 (Always)
+    let data = vec![0x80, 0x01, 1];
+    let rule = ApduAccessRule::from_data(&data)?;
+    assert_eq!(rule, ApduAccessRule::Always);
+
+    // Tag 0x80, Length 1, Value 0 (Never)
+    let data = vec![0x80, 0x01, 0];
+    let rule = ApduAccessRule::from_data(&data)?;
+    assert_eq!(rule, ApduAccessRule::Never);
+
+    Ok(())
+}
+
+#[gtest]
+fn test_from_legacy_arf_data_invalid_garbage_bail() -> Result<()> {
+    init();
+    // Payload with unrecognized tag 0x99 (garbage)
+    let data = vec![0x99, 0x02, 1, 2];
+    assert!(ApduAccessRule::from_data(&data).is_err());
+
+    // Payload with truncated value remainder
+    let data = vec![0x04, 0x08, 1, 2, 3];
+    assert!(ApduAccessRule::from_data(&data).is_err());
+
+    Ok(())
+}
+
 pub fn match_any_aid() -> Object<'static> {
     Object::new(Tag::AidRefDoSpecificApplet, Value::Empty)
 }
@@ -1676,6 +1760,10 @@ pub fn match_aid<'a>(applet: &'a AppletId) -> Object<'a> {
     match applet {
         AppletId::Aid(aid) => Object::new(Tag::AidRefDoSpecificApplet, Value::Primitive(aid)),
         AppletId::DefaultApplet => Object::new(Tag::AidRefDoImplicit, Value::Empty),
+        AppletId::CarrierPrivilege => Object::new(
+            Tag::AidRefDoSpecificApplet,
+            Value::Primitive(&[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]),
+        ),
     }
 }
 
