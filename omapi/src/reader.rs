@@ -108,7 +108,11 @@ impl Reader {
         system_services: Arc<dyn SystemServices>,
     ) -> Result<Arc<Mutex<Self>>> {
         let se_hal = system_services.get_se_hal(name, wait)?;
-        let security_profile = system_services.get_security_profile();
+        let mut security_profile = system_services.get_security_profile();
+        if !name.starts_with("SIM") {
+            // ARF is supported only on UICC (SIM) terminals.
+            security_profile.use_arf = false;
+        }
         let platform_rules = system_services.get_platform_rules(name)?;
 
         let terminal = Terminal::new(name, se_hal.clone())?;
@@ -457,7 +461,7 @@ impl Reader {
     /// Update the rule cache.    In most cases this is relatively quick, requiring one APDU
     /// exchange to check that the refresh tag has not changed.  If the rules have changed, it
     /// will take longer.
-    fn update_rules(&mut self) -> Result<()> {
+    pub(crate) fn update_rules(&mut self) -> Result<()> {
         let Self { terminal, access_enforcer, .. } = self;
         access_enforcer.update_rule_cache(terminal)?;
         Ok(())
@@ -475,6 +479,31 @@ impl Reader {
             error!("Got IOERROR from SE, closing all sessions.");
             self.close_sessions(SendSelectOnClose(false));
         }
+    }
+
+    /// Dump the state of the reader.
+    pub fn dump(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+        writeln!(writer, "SECURE ELEMENT SERVICE TERMINAL: {}", self.terminal.name())?;
+        self.terminal.dump(writer)?;
+        writeln!(writer, "Active Client Sessions:")?;
+        let mut sorted_sessions: Vec<&SessionId> = self.sessions.keys().collect();
+        sorted_sessions.sort_by_key(|id| id.0);
+        for session_id in sorted_sessions {
+            if let Some(client_channel_ids) = self.sessions.get(session_id) {
+                for client_channel_id in client_channel_ids {
+                    if let Some(channel_id) = self.client_channel_id_map.get(client_channel_id) {
+                        writeln!(
+                            writer,
+                            "  - Session {:?}, ClientChannel {:?}, HAL Channel {:?}",
+                            session_id, client_channel_id, channel_id
+                        )?;
+                    }
+                }
+            }
+        }
+        writeln!(writer)?;
+        self.access_enforcer.dump(writer)?;
+        Ok(())
     }
 }
 

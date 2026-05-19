@@ -373,6 +373,26 @@ impl Terminal {
         };
         Ok(())
     }
+
+    /// Dump the state of the terminal.
+    pub fn dump(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+        writeln!(writer, "mIsConnected: {}", self.is_connected)?;
+        writeln!(writer)?;
+        writeln!(writer, "List of open channels:")?;
+        let mut sorted_channels: Vec<&ChannelId> = self.channels.keys().collect();
+        sorted_channels.sort();
+        for id in sorted_channels {
+            if let Some(response) = self.channels.get(id) {
+                writeln!(writer, "channel {}: ", id.0)?;
+                writeln!(writer, "aid selected: true")?;
+                writeln!(writer, "basic channel: {}", id.is_basic())?;
+                writeln!(writer, "select response: {}", hex::encode(&response.0))?;
+                writeln!(writer)?;
+            }
+        }
+        writeln!(writer)?;
+        Ok(())
+    }
 }
 
 /// [`StatusByte`] is a newtype for APDU response status bytes.  It exists so it can derive

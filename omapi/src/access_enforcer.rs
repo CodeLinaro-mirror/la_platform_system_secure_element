@@ -101,6 +101,21 @@ impl RuleCache {
         RuleCache { rule_type, rules: Vec::new(), refresh_tag: None }
     }
 
+    fn dump(&self, writer: &mut dyn std::io::Write, label: &str) -> std::io::Result<()> {
+        writeln!(writer, " {label} Cache:")?;
+        write!(writer, "  Current refresh tag is: ")?;
+        match &self.refresh_tag {
+            Some(tag) => {
+                for b in tag.0 {
+                    write!(writer, "{:02X}:", b)?;
+                }
+                writeln!(writer)?;
+            }
+            None => writeln!(writer, "<null>")?,
+        }
+        Ok(())
+    }
+
     /// Update cache, reading rules from the SE if the refresh tag has changed.
     fn update(&mut self, terminal: &mut Terminal) -> Result<()> {
         let channel_id = match terminal.open_logical_channel(self.rule_type.aid(), 0x00) {
@@ -205,6 +220,9 @@ impl AccessEnforcer {
             if !self.ara_m_cache.rules.is_empty() {
                 info!("ARA-M rules loaded for {}. Stopping hardware discovery.", terminal.name());
                 hardware_rules = self.ara_m_cache.rules.clone();
+                self.security_profile.use_arf = false;
+            } else {
+                self.security_profile.use_ara_applet = false;
             }
         }
 
@@ -216,6 +234,7 @@ impl AccessEnforcer {
             && terminal.name().starts_with("SIM")
         {
             info!("Attempting ARF fallback for {}", terminal.name());
+            let mut arf_loaded = false;
             for aid in [crate::arf::PKCS15_AID, crate::arf::GPAC_ARF_AID] {
                 match terminal.open_logical_channel(aid, 0x00) {
                     Ok(Some(channel_id)) => {
@@ -230,6 +249,7 @@ impl AccessEnforcer {
                                 self.arf_rules = rules.clone();
                                 self.arf_refresh_tag = tag.map(RefreshTagDo);
                                 hardware_rules = rules;
+                                arf_loaded = true;
                                 let _ =
                                     terminal.close_channel(channel_id, SendSelectOnClose(false));
                                 break;
@@ -239,6 +259,9 @@ impl AccessEnforcer {
                     }
                     _ => trace!("ARF AID {} not available", hex::encode(aid)),
                 }
+            }
+            if !arf_loaded {
+                self.security_profile.use_arf = false;
             }
         }
 
@@ -301,6 +324,34 @@ impl AccessEnforcer {
 
     pub fn have_applet_rules(&self) -> bool {
         !self.ara_m_cache.rules.is_empty() || !self.arf_rules.is_empty()
+    }
+
+    /// Dump the state of the access enforcer.
+    pub fn dump(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+        writeln!(writer, "SecureElement-AccessControlEnforcer:")?;
+        writeln!(writer, " mUseArf: {}", self.security_profile.use_arf)?;
+        writeln!(writer, " mUseAra: {}", self.security_profile.use_ara_applet)?;
+        writeln!(writer, " mFullAccess: {}", self.security_profile.full_access)?;
+        writeln!(writer, "\nSecureElement-AccessRuleCache:")?;
+
+        let tag = self.arf_refresh_tag.as_ref().or(self.ara_m_cache.refresh_tag.as_ref());
+        write!(writer, "Current refresh tag is: ")?;
+        match tag {
+            Some(t) => {
+                for b in t.0 {
+                    write!(writer, "{:02X}:", b)?;
+                }
+                writeln!(writer)?;
+            }
+            None => writeln!(writer, "<null>")?,
+        }
+
+        self.ara_m_cache.dump(writer, "ARA-M")?;
+        writeln!(writer, " ARF rules: {} loaded", self.arf_rules.len())?;
+        writeln!(writer, " Platform rules: {} loaded", self.platform_rules.len())?;
+        writeln!(writer, " Rules:")?;
+        write!(writer, "{}", self.rules)?;
+        Ok(())
     }
 }
 

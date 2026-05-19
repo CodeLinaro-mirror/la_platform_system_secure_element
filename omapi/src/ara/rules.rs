@@ -418,8 +418,7 @@ pub fn build_rules_from_ara_m_tlv(tlv: tlv::Object) -> Result<Vec<Rule>> {
 /// be applied.
 ///
 /// Corresponds to REF-AR-DO.  See ARA-M page 68.
-/// TODO(b/510199254): Refactor this enum into separate AraMRule and AraDRule types to avoid generic container
-/// and improve type safety.
+/// TODO(b/510199254): Refactor this single-variant enum into a simple `Rule` struct to eliminate pattern-matching boilerplate.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rule {
     AraM { criteria: AraMMatchCriteria, access: AraMAccessRules },
@@ -1284,5 +1283,144 @@ impl AsRef<[u8]> for Sha1DigestOrUuid {
 impl std::fmt::Debug for Sha1DigestOrUuid {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(formatter, "SHA-1 digest or UUID: [{}] ", hex::encode(self.0))
+    }
+}
+
+impl AppletRef {
+    pub fn to_ref_do(&self) -> String {
+        match self {
+            Self::AllApplets => "AID_REF_DO: 4f00".to_string(),
+            Self::DefaultApplet => "AID_REF_DO: c000".to_string(),
+            Self::SpecificApplet(aid) => {
+                format!("AID_REF_DO: 4f{:02x}{}", aid.len(), hex::encode(aid))
+            }
+        }
+    }
+}
+
+impl DeviceAppIdRef {
+    pub fn to_hash_do(&self) -> String {
+        match self {
+            Self::Sha256(hash) => format!("c120{}", hex::encode(hash.0)),
+            Self::Sha1OrUuid(hash) => format!("c114{}", hex::encode(hash.0)),
+            Self::AllApplications => "c100".to_string(),
+        }
+    }
+}
+
+impl ApduAccessRule {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Always => "ALLOWED",
+            Self::Never => "DENIED",
+            Self::PartialAllow(_) => "UNDEFINED",
+        }
+    }
+
+    pub fn is_filtered(&self) -> bool {
+        matches!(self, Self::PartialAllow(_))
+    }
+}
+
+impl std::fmt::Display for RuleSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut rule_count = 1;
+        for rule in self.ara_m_rules.iter() {
+            if !rule.is_carrier_privilege() {
+                write!(f, "rule {}: REF_DO: {}", rule_count, rule)?;
+                rule_count += 1;
+            }
+        }
+        writeln!(f, "\nCarrier Privilege:")?;
+        let mut cp_count = 1;
+        for rule in self.ara_m_rules.iter() {
+            if rule.is_carrier_privilege() {
+                writeln!(f, "carrier privilege {}: REF_DO: {}", cp_count, rule)?;
+                cp_count += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Rule {
+    /// TODO(b/510199254): Switch enum to a struct since there's only one variant, it'll make code like this cleaner.
+    pub fn is_carrier_privilege(&self) -> bool {
+        let Rule::AraM { criteria, .. } = self;
+        criteria.aid_ref == AppletRef::SpecificApplet(vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+    }
+}
+
+impl std::fmt::Display for Rule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Rule::AraM { criteria, access } => {
+                writeln!(
+                    f,
+                    "{} Hash_REF_DO: {}  -> APDU={} NFC={} Filter={}",
+                    criteria.aid_ref.to_ref_do(),
+                    criteria.hash_ref.to_hash_do(),
+                    access.apdu.as_str(),
+                    access.nfc.as_str(),
+                    access.apdu.is_filtered()
+                )?;
+                if let ApduAccessRule::PartialAllow(filters) = &access.apdu {
+                    for filter in &filters.0 {
+                        writeln!(f, "  - {:?}", filter)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for AraMMatchCriteria {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "    AID: {}", self.aid_ref)?;
+        write!(f, "    App: {}", self.hash_ref)
+    }
+}
+
+impl std::fmt::Display for AppletRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::AllApplets => write!(f, "All Applets"),
+            Self::DefaultApplet => write!(f, "Default Applet"),
+            Self::SpecificApplet(aid) => write!(f, "{}", hex::encode(aid)),
+        }
+    }
+}
+
+impl std::fmt::Display for DeviceAppIdRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sha256(hash) => write!(f, "Hash(SHA-256): {}", hex::encode(hash.0)),
+            Self::Sha1OrUuid(hash) => write!(f, "Hash(SHA-1/UUID): {}", hex::encode(hash.0)),
+            Self::AllApplications => write!(f, "All Applications"),
+        }
+    }
+}
+
+impl std::fmt::Display for AraMAccessRules {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        writeln!(f, "\n    APDU: {}", self.apdu)?;
+        write!(f, "    NFC: {:?}", self.nfc)
+    }
+}
+
+impl std::fmt::Display for ApduAccessRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Always => write!(f, "Always"),
+            Self::Never => write!(f, "Never"),
+            Self::PartialAllow(filters) => {
+                write!(f, "Partial ({} filters)", filters.0.len())?;
+                for filter in &filters.0 {
+                    write!(f, "\n     - {:?}", filter)?;
+                }
+                Ok(())
+            }
+        }
     }
 }
