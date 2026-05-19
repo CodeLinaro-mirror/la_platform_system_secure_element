@@ -21,7 +21,7 @@ use crate::{
     utils::ServiceSpecificException,
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::{
-    ISecureElement::{BnSecureElement, ISecureElement, MockISecureElement, IOERROR},
+    ISecureElement::{BnSecureElement, IOERROR, ISecureElement, MockISecureElement},
     LogicalChannelResponse::LogicalChannelResponse,
 };
 use android_se_omapi::aidl::android::se::omapi::ISecureElementListener::{
@@ -411,9 +411,11 @@ fn reader_name(prefix: &str) -> String {
 
 fn mock_system_services(se: Strong<dyn ISecureElement>) -> Arc<dyn SystemServices> {
     let mut system_services = MockSystemServices::new();
-    system_services
-        .expect_get_security_profile()
-        .returning(|| SeSecurityProfile { use_ara_applet: false, full_access: true });
+    system_services.expect_get_security_profile().returning(|| SeSecurityProfile {
+        use_ara_applet: false,
+        use_arf: false,
+        full_access: true,
+    });
     system_services.expect_get_platform_rules().returning(|_| Ok(vec![]));
     system_services.expect_get_se_hal().return_once(move |_, _| Ok(se));
     system_services.expect_is_caller_privileged().returning(|| Ok(false));

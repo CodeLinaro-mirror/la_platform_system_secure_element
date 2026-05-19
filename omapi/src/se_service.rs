@@ -16,7 +16,7 @@ use crate::{
     aidl_reader::AidlReader,
     reader::Reader,
     system_services::{SystemServices, WaitForReader},
-    utils::{binder_exception, create_exception_status, TraceResultExt},
+    utils::{TraceResultExt, binder_exception, create_exception_status},
 };
 use android_se_omapi::aidl::android::se::omapi::{
     ISecureElementReader::ISecureElementReader,

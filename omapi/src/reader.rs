@@ -16,9 +16,9 @@
 //! control enforcement.
 
 use crate::{
-    access_enforcer::AccessEnforcer,
-    ara::{ApduAccessRule, ApduHeader},
-    system_services::{SeSecurityProfile, SystemServices, WaitForReader},
+    access_enforcer::{AccessEnforcer, is_isd_r},
+    ara::{ApduAccessRule, ApduHeader, DeviceAppId},
+    system_services::{SystemServices, WaitForReader},
     terminal::{ApduResponse, ChannelId, SendSelectOnClose, Terminal},
     utils::{binder_exception, service_specific_exception,
         ServiceSpecificException::{IoError, SecureElementNotPresent},
@@ -30,7 +30,7 @@ use android_hardware_secure_element::aidl::android::hardware::secure_element::IS
 use binder::{
     BinderFeatures, ExceptionCode::{ILLEGAL_STATE, SECURITY, SERVICE_SPECIFIC}, Result, Status, Strong,
 };
-use log::{debug, error, info, trace};
+use log::{debug, error, info, trace, warn};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -49,6 +49,11 @@ pub enum AccessPolicy {
     /// "SECURE_ELEMENT_PRIVILEGED_OPERATION" permission.  They can access all applets and reset
     /// the SE.
     PrivilegedCaller,
+    /// [`AccessPolicy::CarrierPrivileged`] access is for clients that are carrier privileged
+    /// on the SIM card.
+    CarrierPrivileged,
+    /// [`AccessPolicy::AccessDenied`] is when access is denied.
+    AccessDenied,
 }
 
 impl AccessPolicy {
@@ -57,6 +62,8 @@ impl AccessPolicy {
         match self {
             AccessPolicy::Normal(apdu_access_rule) => apdu_access_rule.allow_apdu(apdu_header),
             AccessPolicy::PrivilegedCaller => true,
+            AccessPolicy::CarrierPrivileged => true,
+            AccessPolicy::AccessDenied => false,
         }
     }
 
@@ -73,6 +80,7 @@ pub struct SessionId(pub u64);
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClientChannelId(pub u64);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChannelType {
     Basic,
     Logical,
@@ -307,7 +315,12 @@ impl Reader {
         aid: &[u8],
         p2: i8,
     ) -> Result<(Option<ClientChannelId>, AccessPolicy)> {
-        let policy = self.get_access_policy(aid)?;
+        let is_basic_channel = channel_type == ChannelType::Basic;
+        let policy = self.get_access_policy(aid, is_basic_channel)?;
+        if policy == AccessPolicy::AccessDenied {
+            info!("Access policy is AccessDenied. Aborting channel opening.");
+            return Ok((None, policy));
+        }
         let channel_id = match channel_type {
             ChannelType::Basic => self.terminal.open_basic_channel(aid, p2)?,
             ChannelType::Logical => self.terminal.open_logical_channel(aid, p2)?,
@@ -369,11 +382,60 @@ impl Reader {
         self.access_enforcer.reset();
     }
 
-    fn get_access_policy(&mut self, aid: &[u8]) -> Result<AccessPolicy> {
+    fn get_access_policy(&mut self, aid: &[u8], is_basic_channel: bool) -> Result<AccessPolicy> {
         let client_id = self.system_services.get_client_id()?;
-        if self.system_services.is_caller_privileged()? {
-            trace!("Caller is privileged, allowing all APDUs, to all applets");
+        let is_privileged = self.system_services.is_caller_privileged()?;
+        info!(
+            "get_access_policy: terminal={}, is_basic_channel={}, is_privileged={}, aid={}",
+            self.terminal.name(),
+            is_basic_channel,
+            is_privileged,
+            hex::encode(aid)
+        );
+        if is_privileged {
+            info!("Privileged bypass triggered for caller. Granting full access.");
             return Ok(AccessPolicy::PrivilegedCaller);
+        }
+
+        // UICC restriction: openBasicChannel is generally not allowed unless carrier privileged.
+        if is_basic_channel && self.terminal.name().starts_with("SIM") {
+            if is_isd_r(aid) {
+                info!("Basic channel on UICC ALLOWED for ISD-R AID (eSIM RSP)");
+            } else {
+                info!("Applying UICC basic channel restriction for {}", self.terminal.name());
+                // We need to check if the app has carrier privilege.
+                self.update_rules()?;
+                let app = DeviceAppId::from(&client_id);
+                if !self.access_enforcer.check_carrier_privilege(&app) {
+                    warn!(
+                        "Basic channel on UICC REJECTED (no carrier privilege) for {}",
+                        self.terminal.name()
+                    );
+                    return Ok(AccessPolicy::AccessDenied);
+                }
+                info!(
+                    "Basic channel on UICC ALLOWED (carrier privileged) for {}",
+                    self.terminal.name()
+                );
+                return Ok(AccessPolicy::CarrierPrivileged);
+            }
+        }
+
+        // UICC logical channel null AID restriction.
+        if !is_basic_channel && aid.is_empty() && self.terminal.name().starts_with("SIM") {
+            info!("Logical channel with null/empty AID on UICC is rejected.");
+            return Ok(AccessPolicy::AccessDenied);
+        }
+
+        // For non-basic channels on SIM, or any channel on other terminals,
+        // we still check if the app is carrier privileged to grant full access.
+        if self.terminal.name().starts_with("SIM") {
+            self.update_rules()?;
+            let app = DeviceAppId::from(&client_id);
+            if self.access_enforcer.check_carrier_privilege(&app) {
+                info!("Granting CarrierPrivileged for {}", self.terminal.name());
+                return Ok(AccessPolicy::CarrierPrivileged);
+            }
         }
 
         // Special case:  If we haven't read the applet rules yet but the platform rules allow
@@ -396,16 +458,8 @@ impl Reader {
     /// exchange to check that the refresh tag has not changed.  If the rules have changed, it
     /// will take longer.
     fn update_rules(&mut self) -> Result<()> {
-        // The AccessEnforcer swapping is a workaround for the borrow checker's conservatism.
-        let mut tmp = AccessEnforcer::new(
-            // Security profile values don't matter; this is just a placeholder.
-            SeSecurityProfile { full_access: true, use_ara_applet: false },
-            vec![],
-        );
-        std::mem::swap(&mut self.access_enforcer, &mut tmp);
-        tmp.update_rule_cache(&mut self.terminal)?;
-        std::mem::swap(&mut self.access_enforcer, &mut tmp);
-
+        let Self { terminal, access_enforcer, .. } = self;
+        access_enforcer.update_rule_cache(terminal)?;
         Ok(())
     }
 

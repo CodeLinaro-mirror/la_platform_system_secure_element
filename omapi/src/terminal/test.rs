@@ -5,10 +5,10 @@ use android_hardware_secure_element::aidl::android::hardware::secure_element::{
     LogicalChannelResponse::LogicalChannelResponse,
 };
 use binder::{BinderFeatures, ExceptionCode};
+use googletest::Result;
 use googletest::prelude::*;
 use googletest::test as gtest;
-use googletest::Result;
-use mockall::{predicate as mp, Sequence};
+use mockall::{Sequence, predicate as mp};
 
 fn init() {
     crate::test_utils::init(module_path!());

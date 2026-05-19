@@ -22,11 +22,10 @@
 use super::*;
 use crate::{
     ara::{
-        tlv::{Object, Value},
         Sha1DigestOrUuid,
+        tlv::{Object, Value},
     },
     terminal::Apdu,
-    utils::{service_specific_exception, ServiceSpecificException},
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::{
     ISecureElement::{BnSecureElement, ISecureElement, MockISecureElement},
@@ -34,8 +33,8 @@ use android_hardware_secure_element::aidl::android::hardware::secure_element::{
 };
 use binder::{BinderFeatures, ExceptionCode, Strong};
 use bssl_crypto::digest::Sha256;
-use googletest::{prelude::*, test as gtest, Result};
-use mockall::{predicate as mp, Sequence};
+use googletest::{Result, prelude::*, test as gtest};
+use mockall::{Sequence, predicate as mp};
 
 fn init() {
     crate::test_utils::init(module_path!());
@@ -45,7 +44,8 @@ fn init() {
 fn create() -> Result<()> {
     init();
 
-    let security_profile = SeSecurityProfile { use_ara_applet: true, full_access: false };
+    let security_profile =
+        SeSecurityProfile { use_ara_applet: true, use_arf: false, full_access: false };
     let platform_rules = vec![];
     let ae = AccessEnforcer::new(security_profile, platform_rules);
 
@@ -59,7 +59,8 @@ fn create() -> Result<()> {
 fn test_default_deny() -> Result<()> {
     init();
 
-    let security_profile = SeSecurityProfile { use_ara_applet: true, full_access: false };
+    let security_profile =
+        SeSecurityProfile { use_ara_applet: true, use_arf: false, full_access: false };
     let platform_rules = vec![];
     let ae = AccessEnforcer::new(security_profile, platform_rules);
 
@@ -77,7 +78,8 @@ fn test_default_deny() -> Result<()> {
 fn test_full_access() -> Result<()> {
     init();
 
-    let security_profile = SeSecurityProfile { use_ara_applet: true, full_access: true };
+    let security_profile =
+        SeSecurityProfile { use_ara_applet: true, use_arf: false, full_access: true };
     let platform_rules = vec![];
     let ae = AccessEnforcer::new(security_profile, platform_rules);
 
@@ -102,7 +104,8 @@ fn test_platform_rule() -> Result<()> {
     let uuid = [0; 20];
     let client_id = ClientId::Uuids(vec![Sha1DigestOrUuid([0; 20])]);
 
-    let security_profile = SeSecurityProfile { use_ara_applet: true, full_access: false };
+    let security_profile =
+        SeSecurityProfile { use_ara_applet: true, use_arf: false, full_access: false };
     let platform_rules = vec![Rule::from_ara_m_tlv((0, build_allow_rule(&aid1, &uuid))).unwrap()];
     let mut ae = AccessEnforcer::new(security_profile, platform_rules);
 
@@ -169,13 +172,11 @@ fn test_update_rule_cache() -> Result<()> {
             expect_transmit(mock, &mut seq, GET_NEXT_APDU, chunk);
         });
         expect_close_channel(mock, &mut seq);
-        expect_open_channel_and_return_not_found(mock, &mut seq, ARA_D_AID);
 
         // Another update request.  We return the same tag, which doesn't provoke ruleset retrieval.
         expect_open_channel(mock, &mut seq, ARA_M_AID);
         expect_transmit(mock, &mut seq, GET_REFRESH_TAG_APDU, &first_refresh_tag);
         expect_close_channel(mock, &mut seq);
-        expect_open_channel_and_return_not_found(mock, &mut seq, ARA_D_AID);
 
         // A third update request, this time returning a different tag, provoking ruleset retrieval.
         // This time we'll return the whole ruleset in one response.
@@ -183,10 +184,10 @@ fn test_update_rule_cache() -> Result<()> {
         expect_transmit(mock, &mut seq, GET_REFRESH_TAG_APDU, &second_refresh_tag);
         expect_transmit(mock, &mut seq, GET_ALL_APDU, &second_rule_set_data);
         expect_close_channel(mock, &mut seq);
-        expect_open_channel_and_return_not_found(mock, &mut seq, ARA_D_AID);
     });
 
-    let security_profile = SeSecurityProfile { use_ara_applet: true, full_access: false };
+    let security_profile =
+        SeSecurityProfile { use_ara_applet: true, use_arf: false, full_access: false };
     let platform_rules = vec![];
     let mut ae = AccessEnforcer::new(security_profile, platform_rules);
 
@@ -286,20 +287,6 @@ fn expect_open_channel(mock: &mut MockISecureElement, seq: &mut Sequence, aid: &
         .in_sequence(seq)
         .with(mp::eq(aid), mp::eq(0))
         .returning(|_, _| Ok(LogicalChannelResponse { channelNumber: 1, selectResponse: vec![] }));
-}
-
-fn expect_open_channel_and_return_not_found(
-    mock: &mut MockISecureElement,
-    seq: &mut Sequence,
-    aid: &[u8],
-) {
-    mock.expect_openLogicalChannel()
-        .times(1)
-        .in_sequence(seq)
-        .with(mp::eq(aid.to_vec()), mp::eq(0))
-        .returning(|_, _| {
-            service_specific_exception(ServiceSpecificException::NoSuchElement, "No such AID")
-        });
 }
 
 fn mock_se(expectations: impl FnOnce(&mut MockISecureElement)) -> Strong<dyn ISecureElement> {

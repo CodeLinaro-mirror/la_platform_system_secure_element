@@ -23,7 +23,7 @@ mod test;
 use crate::{
     sensitive,
     utils::{
-        binder_exception, service_specific_exception, ServiceSpecificException::*, TraceResultExt,
+        ServiceSpecificException::*, TraceResultExt, binder_exception, service_specific_exception,
     },
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement as HwSe;

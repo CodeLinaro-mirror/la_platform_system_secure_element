@@ -158,7 +158,7 @@ pub struct Header {
 }
 
 impl Header {
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.length.0
     }
 }
@@ -207,6 +207,9 @@ impl Asn1Length {
 
 /// The set of supported tags.  Additional tags can be added if needed, though unknown tags are
 /// handled cleanly as [`Tag::Unknown`].
+///
+/// TODO(b/510199254): Consider integrating ASN.1/PKCS#15 standard tags (0x04, 0x80, 0xA1) here
+/// if we decide to unify legacy SIM rules parsing with the main TLV engine.
 #[derive(Display, Debug, Clone, EnumIter, PartialEq)]
 pub enum Tag {
     AidRefDoSpecificApplet,

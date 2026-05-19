@@ -22,7 +22,7 @@ mod rules;
 mod xml;
 
 pub use rules::{
-    build_rules_from_ara_d_tlv, build_rules_from_ara_m_tlv, ApduAccessRule, ApduHeader, AppletId,
-    DeviceAppId, Rule, RuleSet, Sha1DigestOrUuid, Sha256Digest,
+    ApduAccessRule, ApduHeader, AppletId, DeviceAppId, Rule, RuleSet, SHA1_OR_UUID_LEN, SHA256_LEN,
+    Sha1DigestOrUuid, Sha256Digest, build_rules_from_ara_m_tlv,
 };
 pub use xml::parse_xml_rules;

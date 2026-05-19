@@ -27,8 +27,8 @@
 //! and repair the rules.
 
 use super::{tlv, xml};
-use anyhow::{anyhow, bail, ensure, Context, Result};
-use itertools::{izip, Itertools};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use itertools::{Itertools, izip};
 use log::{debug, trace, warn};
 use std::{
     array::TryFromSliceError,
@@ -178,11 +178,7 @@ pub enum AppletId<'a> {
 
 impl<'a> AppletId<'a> {
     pub fn new(aid: &'a [u8]) -> Self {
-        if aid.is_empty() {
-            AppletId::DefaultApplet
-        } else {
-            AppletId::Aid(aid)
-        }
+        if aid.is_empty() { AppletId::DefaultApplet } else { AppletId::Aid(aid) }
     }
 
     /// Create a special sentinel AID used in Android to represent Carrier Privilege rules.
@@ -212,14 +208,13 @@ enum RuleSpecificity {
 #[derive(Debug, Clone)]
 pub struct RuleSet {
     ara_m_rules: Vec<Rule>,
-    ara_d_rules: Vec<Rule>,
 }
 
 impl RuleSet {
     /// Returns true if the set contains no rules.
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
-        self.ara_m_rules.is_empty() && self.ara_d_rules.is_empty()
+        self.ara_m_rules.is_empty()
     }
 
     /// This method constructs a [`RuleSet`] from an iterator over [`Rule`]s, but it does some
@@ -254,15 +249,11 @@ impl RuleSet {
     ///
     /// By applying these optimizations now, we don't have to bother with these meta-rules at
     /// evaluation time.  We can just apply the rules sequentially, taking the first match.
-    ///
-    /// For ARA-D rules there is no pre-processing to be done, but the ARA-D rules are higher in
-    /// priority than ARA-M rules, and so must come first in the final map.
     pub fn new<I>(rules_iter: I) -> Self
     where
         I: IntoIterator<Item = Rule>,
     {
         let mut ara_m_rules: BTreeMap<AraMMatchCriteria, AraMAccessRules> = BTreeMap::new();
-        let mut ara_d_rules: Vec<Rule> = Vec::new();
 
         for rule in rules_iter {
             match rule {
@@ -274,19 +265,13 @@ impl RuleSet {
                         })
                         .or_insert(access);
                 }
-                Rule::AraD { .. } => {
-                    ara_d_rules.push(rule);
-                }
             }
         }
 
         handle_aid_shadowing_rule(&mut ara_m_rules);
         handle_app_shadowing(&mut ara_m_rules);
 
-        RuleSet {
-            ara_m_rules: ara_m_rules.into_iter().map(Rule::from_ara_m_tuple).collect(),
-            ara_d_rules,
-        }
+        RuleSet { ara_m_rules: ara_m_rules.into_iter().map(Rule::from_ara_m_tuple).collect() }
     }
 
     /// Returns the APDU access restrictions for the specified device app and AID.  To check the
@@ -296,31 +281,38 @@ impl RuleSet {
         self.get_rules(app, aid).apdu
     }
 
+    /// Check if the specified app has carrier privilege.
+    pub fn check_carrier_privilege(&self, app: &DeviceAppId) -> bool {
+        let aid = AppletId::new_carrier_privilege();
+        trace!("Checking carrier privilege for {app:?}");
+        // Carrier privilege must be explicitly granted to the sentinel AID FFFFFFFFFFFF
+        // as defined in the GP Device API Access Control Specification. It cannot be implicitly
+        // inherited from a wildcard ("All Applets") rule to prevent privilege escalation.
+        self.ara_m_rules.iter().any(|rule| {
+            let Rule::AraM { criteria, .. } = rule;
+            matches!(criteria.aid_ref, AppletRef::SpecificApplet(_))
+                && criteria.aid_ref.matches(&aid)
+                && criteria.hash_ref.matches(app)
+                && rule.access().apdu == ApduAccessRule::Always
+        })
+    }
+
     /// Check whether the specified app should be notified about NFC events related to the
     /// specified applet.  To check the default-selected applet specify
     /// [`AppletId::DefaultApplet`] for `aid`.
     pub fn check_nfc(&self, app: &DeviceAppId, aid: &AppletId) -> bool {
         trace!("Checking NFC access to {aid:02x?} for {app:?}");
-        self.get_rules(app, aid).nfc == NfcAccessRule::Always
+        let rules = self.get_rules(app, aid);
+        match rules.nfc {
+            NfcAccessRule::Always => true,
+            NfcAccessRule::Never => false,
+            NfcAccessRule::Undefined => !matches!(rules.apdu, ApduAccessRule::Never),
+        }
     }
 
     /// Returns the access rules, both APDU and NFC, for the specified device app and AID.  To
     /// check the default-selected applet specify [`AppletId::DefaultApplet`] for `applet`.
     fn get_rules(&self, app: &DeviceAppId, aid: &AppletId) -> AraMAccessRules {
-        // Step 0: Search for special Carrier Privilege rules.
-        // Note: These rules are read from ARA-M instead of ARA-D to maintain compatibility
-        // with legacy ecosystem provisioning.
-        // This logic comes from supplemental doc "Device API Access Control" (GPD_SPE_068).
-        // Also note that to_ara_m_access() always generates ALWAYS or NEVER.
-
-        for rule in self.ara_d_rules.iter() {
-            if let Rule::AraD { criteria, access } = rule {
-                if criteria.matches(app) && access.to_ara_m_access() == AraMAccessRules::ALWAYS {
-                    return AraMAccessRules::ALWAYS;
-                }
-            }
-        }
-
         // Step 1: Search Case A (Specific AID, Specific App Hash)
         if let Some(rules) = self.check_prio_rules(RuleSpecificity::Highest, aid, app) {
             return rules;
@@ -328,14 +320,11 @@ impl RuleSet {
 
         // Conflict Resolution Case A: AID has specific rules for OTHER app hashes -> NEVER
         let aid_has_other_hashes = self.ara_m_rules.iter().any(|rule| {
-            if let Rule::AraM { criteria, .. } = rule {
-                criteria.specificity() == RuleSpecificity::Highest
-                    && criteria.aid_ref.matches(aid)
-                    // If it's specific but didn't match our app, it's an "other hash"
-                    && !criteria.hash_ref.matches(app)
-            } else {
-                false
-            }
+            let Rule::AraM { criteria, .. } = rule;
+            criteria.specificity() == RuleSpecificity::Highest
+                && criteria.aid_ref.matches(aid)
+                // If it's specific but didn't match our app, it's an "other hash"
+                && !criteria.hash_ref.matches(app)
         });
         if aid_has_other_hashes {
             return AraMAccessRules::NEVER;
@@ -353,11 +342,8 @@ impl RuleSet {
 
         // Conflict Resolution Case C: All AIDs exists with OTHER hashes -> NEVER
         let all_aids_has_other_hashes = self.ara_m_rules.iter().any(|rule| {
-            if let Rule::AraM { criteria, .. } = rule {
-                criteria.specificity() == RuleSpecificity::Low && !criteria.hash_ref.matches(app)
-            } else {
-                false
-            }
+            let Rule::AraM { criteria, .. } = rule;
+            criteria.specificity() == RuleSpecificity::Low && !criteria.hash_ref.matches(app)
         });
         if all_aids_has_other_hashes {
             return AraMAccessRules::NEVER;
@@ -377,12 +363,12 @@ impl RuleSet {
         self.ara_m_rules
             .iter()
             .filter_map(|rule| {
-                if let Rule::AraM { criteria, access } = rule {
-                    if criteria.specificity() == prio && criteria.matches(app, aid) {
-                        return Some(access.clone());
-                    }
+                let Rule::AraM { criteria, access } = rule;
+                if criteria.specificity() == prio && criteria.matches(app, aid) {
+                    Some(access.clone())
+                } else {
+                    None
                 }
-                None
             })
             .reduce(|mut acc, e| {
                 acc.merge(&e);
@@ -428,12 +414,6 @@ pub fn build_rules_from_ara_m_tlv(tlv: tlv::Object) -> Result<Vec<Rule>> {
     parse_rule_set(tlv, Rule::from_ara_m_tlv).context("Parsing ARA-M rules")
 }
 
-/// Convert a TLV object containing ARA-D rules to a [`Vec<Rule>`], preparatory to creating a
-/// [`RuleSet`] (perhaps containing rules from multiple sources).
-pub fn build_rules_from_ara_d_tlv(tlv: tlv::Object) -> Result<Vec<Rule>> {
-    parse_rule_set(tlv, Rule::from_ara_d_tlv).context("Parsing ARA-D rules")
-}
-
 /// An access rule, specifying the conditions of match and the access permissions/restrictions to
 /// be applied.
 ///
@@ -443,7 +423,6 @@ pub fn build_rules_from_ara_d_tlv(tlv: tlv::Object) -> Result<Vec<Rule>> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Rule {
     AraM { criteria: AraMMatchCriteria, access: AraMAccessRules },
-    AraD { criteria: AraDMatchCriteria, access: AraDAccessRules },
 }
 
 impl Rule {
@@ -455,18 +434,6 @@ impl Rule {
         let (pos, tlv) = entry;
         let rule = Self::from_tlv(tlv, Self::from_ara_m_tuple)
             .with_context(|| format!("Parsing ARA-M RefArDo at pos {pos}"))?;
-        debug!("Add Access Rule: {:?}", rule);
-        Ok(rule)
-    }
-
-    /// Create a [`Rule::AraD`] from a tuple of a [`usize`] and a [`tlv::Object`].  The [`usize`]
-    /// represents the position of hte object in higher-level structure and is used only for error
-    /// reporting.  Returns [`Err`] if the object does not contain a valid ARA-D REF-AR-DO
-    /// structure.
-    pub(crate) fn from_ara_d_tlv(entry: (usize, tlv::Object)) -> Result<Self> {
-        let (pos, tlv) = entry;
-        let rule = Self::from_tlv(tlv, Self::from_ara_d_tuple)
-            .with_context(|| format!("Parsing ARA-D RefArDo at pos {pos}"))?;
         debug!("Add Access Rule: {:?}", rule);
         Ok(rule)
     }
@@ -483,20 +450,13 @@ impl Rule {
     pub fn matches(&self, app: &DeviceAppId, aid: &AppletId) -> bool {
         match self {
             Rule::AraM { criteria, .. } => criteria.matches(app, aid),
-            Rule::AraD { criteria, .. } => criteria.matches(app),
         }
     }
 
     /// Returns a reference to the access rules for this rule.
-    ///
-    /// It's a little odd that we return ARA-M access specification for both ARA-M and ARA-D
-    /// rules, but the ARA-D specification doesn't detail what "device access" is intented to
-    /// mean, and Android interprets it as "all access", so we treat ARA-D device access
-    /// permission as the same as a maximally-permissive ARA-M rule.
     pub fn access(&self) -> AraMAccessRules {
         match self {
             Rule::AraM { access, .. } => access.clone(),
-            Rule::AraD { access, .. } => access.to_ara_m_access(),
         }
     }
 
@@ -548,10 +508,46 @@ impl Rule {
         Self::AraM { criteria, access }
     }
 
-    /// Construct a [`Rule::AraD`] from a tuple of components.
-    fn from_ara_d_tuple(tuple: (AraDMatchCriteria, AraDAccessRules)) -> Self {
-        let (criteria, access) = tuple;
-        Self::AraD { criteria, access }
+    /// Construct a new rule from split ARF components: AID, Certificate Hash, and raw APDU/NFC rules.
+    pub(crate) fn new_arf_rule(
+        aid: Vec<u8>,
+        hash: Option<Vec<u8>>,
+        apdu_data: &[u8],
+        nfc_data: &[u8],
+    ) -> Result<Self> {
+        let aid_ref =
+            if aid.is_empty() { AppletRef::AllApplets } else { AppletRef::SpecificApplet(aid) };
+        let hash_ref = if let Some(h) = hash {
+            match h.len() {
+                SHA256_LEN => DeviceAppIdRef::Sha256(Sha256Digest(h.try_into().unwrap())),
+                SHA1_OR_UUID_LEN => {
+                    DeviceAppIdRef::Sha1OrUuid(Sha1DigestOrUuid(h.try_into().unwrap()))
+                }
+                0 => DeviceAppIdRef::AllApplications,
+                len => bail!("Invalid hash length: {len}. Expected 20 or 32 bytes."),
+            }
+        } else {
+            DeviceAppIdRef::AllApplications
+        };
+        let criteria = AraMMatchCriteria { aid_ref, hash_ref };
+
+        // UICC rules follow the "Allow by Presence" model for backward compatibility:
+        // Missing APDU blocks default to ALWAYS.
+        let apdu = if apdu_data.is_empty() {
+            ApduAccessRule::Always
+        } else {
+            ApduAccessRule::from_data(apdu_data)?
+        };
+
+        // NFC Defaulting: If tag missing -> UNDEFINED.
+        let nfc = if nfc_data.is_empty() {
+            NfcAccessRule::Undefined
+        } else {
+            NfcAccessRule::from_data(nfc_data).unwrap_or(NfcAccessRule::Undefined)
+        };
+
+        let access = AraMAccessRules { apdu, nfc };
+        Ok(Rule::AraM { criteria, access })
     }
 }
 
@@ -654,66 +650,6 @@ impl Ord for AraMMatchCriteria {
             .cmp(&other.specificity())
             .then(self.hash_ref.cmp(&other.hash_ref))
             .then(self.aid_ref.cmp(&other.aid_ref))
-    }
-}
-
-/// Defines the ARA-D rule conditions for access.
-///
-/// Corresponds to REF-DO.  See ARA-D page 41.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AraDMatchCriteria {
-    hash_ref: DeviceAppIdRef,
-    pkg_ref: Option<DeviceAppPkgRef>,
-}
-
-impl AraDMatchCriteria {
-    /// Returns true iff these MatchCriteria match the supplied app ID.
-    fn matches(&self, app_id: &DeviceAppId) -> bool {
-        self.hash_ref.matches(app_id) && self.pkg_ref.as_ref().is_none_or(|p| p.matches(app_id))
-    }
-}
-
-impl ConvertibleFromTlvVec for AraDMatchCriteria {
-    fn parent_tag() -> tlv::Tag {
-        tlv::Tag::RefDo
-    }
-
-    /// Create [`MatchCriteria`] from a vector containing a DeviceAppId-REF-DO and an optional
-    /// PKG-REF-DO.
-    fn from_tlv_vec(vec: Vec<tlv::Object>) -> Result<Self> {
-        ensure!(!vec.is_empty(), "Found empty ARA-D RefDo");
-
-        let mut iter = vec.into_iter().enumerate().filter(should_handle);
-        let hash_ref = match iter.next() {
-            Some((pos, entry)) if *entry.tag() == tlv::Tag::DeviceAppIdRefDo => {
-                DeviceAppIdRef::from_tlv(entry)
-                    .with_context(|| format!("Parsing RefDo at pos {pos}"))?
-            }
-            Some((pos, entry)) => {
-                bail!(
-                    "Invalid tag {} in REF-DO, expected DeviceAppID-REF-DO at pos {pos}",
-                    entry.tag()
-                )
-            }
-            None => bail!("Missing DeviceAppID-REF-DO"),
-        };
-
-        let pkg_ref = match iter.next() {
-            Some((pos, entry)) if *entry.tag() == tlv::Tag::PkgRefDo => Some(
-                DeviceAppPkgRef::from_tlv(entry)
-                    .with_context(|| format!("Parsing RefDo at pos {pos}"))?,
-            ),
-            Some((pos, entry)) => {
-                bail!("Invalid tag {} in REF-DO, expected PKG-REF-DO at pos {pos}", entry.tag())
-            }
-            None => None,
-        };
-
-        if let Some((pos, entry)) = iter.next() {
-            bail!("Found unexpected {} in REF-DO at pos {pos}", entry.tag());
-        }
-
-        Ok(Self { hash_ref, pkg_ref })
     }
 }
 
@@ -851,42 +787,6 @@ impl ConvertibleFromTlv for DeviceAppIdRef {
     }
 }
 
-/// Defines an app ID matching condition based on package name.
-///
-/// This is an ARA-D feature, not an ARA-M feature. See ARA-D page 41.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct DeviceAppPkgRef(String);
-
-impl DeviceAppPkgRef {
-    fn matches(&self, app_id: &DeviceAppId) -> bool {
-        match app_id {
-            DeviceAppId::Apk { sha1s: _, sha256s: _, package_names } => {
-                package_names.contains(&self.0)
-            }
-            DeviceAppId::SystemComponent { uuids: _ } => false,
-        }
-    }
-}
-
-fn ascii_bytes_to_string(bytes: &[u8]) -> Result<String> {
-    if let Ok(utf8_str) = std::str::from_utf8(bytes) {
-        if utf8_str.is_ascii() {
-            return Ok(utf8_str.to_owned());
-        }
-    }
-    bail!("Non-ASCII content in bytes.")
-}
-
-impl ConvertibleFromTlv for DeviceAppPkgRef {
-    fn from_tlv(tlv: tlv::Object) -> Result<Self> {
-        ensure!(*tlv.tag() == tlv::Tag::PkgRefDo);
-        match tlv.value() {
-            tlv::Value::Primitive(data) => Ok(DeviceAppPkgRef(ascii_bytes_to_string(data)?)),
-            value => bail!("Invalid content {} found in PkgRefDo", value),
-        }
-    }
-}
-
 /// Defines the conditions for access.
 ///
 /// Corresponds to AR-DO, see ARA-M page 69.
@@ -897,11 +797,9 @@ pub struct AraMAccessRules {
 }
 
 impl AraMAccessRules {
-    // It's convenient to have static [`NEVER`] and `[`ALWAYS`] rules, so we can return references to them.
+    // It's convenient to have static [`NEVER`] rules, so we can return references to them.
     const NEVER: AraMAccessRules =
         AraMAccessRules { apdu: ApduAccessRule::Never, nfc: NfcAccessRule::Never };
-    const ALWAYS: AraMAccessRules =
-        AraMAccessRules { apdu: ApduAccessRule::Always, nfc: NfcAccessRule::Always };
 
     fn from_xml(ar_do: &xml::ArDo) -> Result<Self> {
         let apdu = ApduAccessRule::from_data(ar_do.get_apdu_access())?;
@@ -968,99 +866,6 @@ fn handle_partial_ardo(
         (None, None) => bail!("Empty ArDo."),
     };
     Ok((apdu, nfc))
-}
-
-/// Defines the conditions for access.
-///
-/// Corresponds to AR-DO, see ARA-D page 43.
-#[derive(Debug, Clone, PartialEq)]
-pub struct AraDAccessRules {
-    permission_rule: PermissionRule,
-}
-
-impl AraDAccessRules {
-    /// Determine if APDU access is allowed.
-    ///
-    /// It's a little odd that we return ARA-M access specification for an ARA-D rules, but the
-    /// ARA-D specification doesn't detail what "device access" is intented to mean, and Android
-    /// interprets it as "all access", so we treat ARA-D device access permission as the same as a
-    /// maximally-permissive ARA-M rule.
-    fn to_ara_m_access(&self) -> AraMAccessRules {
-        if self.permission_rule.has_permission() {
-            AraMAccessRules::ALWAYS
-        } else {
-            AraMAccessRules::NEVER
-        }
-    }
-}
-
-impl ConvertibleFromTlvVec for AraDAccessRules {
-    fn parent_tag() -> tlv::Tag {
-        tlv::Tag::ArDo
-    }
-
-    fn from_tlv_vec(vec: Vec<tlv::Object>) -> Result<Self> {
-        let mut iter = vec.into_iter().enumerate().filter(should_handle);
-
-        let Some((pos, entry)) = iter.next() else { bail!("Missing PermArDo") };
-        ensure!(*entry.tag() == tlv::Tag::PermArDo);
-        let permission_rule = PermissionRule::from_tlv(entry)
-            .with_context(|| format!("Parsing PermArDo at pos {pos}"))?;
-
-        if let Some((pos, entry)) = iter.next() {
-            bail!("Found unexpected {} in ArDo at pos {pos}", entry.tag());
-        }
-
-        Ok(Self { permission_rule })
-    }
-}
-
-/// Defines which entities have device permissions.
-///
-/// This ARA-D structure is mostly undefined.  It's an eight-byte value with all but three bits
-/// reserved for future use.  The defined bits are:
-///
-/// -  The low-order bit of the fourth byte.  If set, MNO/OEM shared permission is granted.
-/// -  The low-order bit of the sixth byte.  If set, only OEM permission is granted.
-/// -  The low-order bit of the seventh byte.  If set, only MNO permission is granted.
-///
-/// Note that the [`crate::access_enforcer::AccessEnforcer`] does not currently make any
-/// distinction between OEM (device manufacturer) and MNO (mobile service provider) permissions.
-/// If any permission bit is set, a matching app gets APDU access to all apps.
-///
-/// Corresponds to PERM-AR-DO, see ARA-D page 43.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PermissionRule {
-    mno_and_oem: bool,
-    oem_only: bool,
-    mno_only: bool,
-}
-
-impl PermissionRule {
-    fn has_permission(&self) -> bool {
-        self.mno_and_oem || self.oem_only || self.mno_only
-    }
-}
-
-impl ConvertibleFromTlv for PermissionRule {
-    fn from_tlv(tlv: tlv::Object) -> Result<Self> {
-        const MNO_OEM_BYTE: usize = 3;
-        const OEM_ONLY_BYTE: usize = 5;
-        const MNO_ONLY_BYTE: usize = 7;
-
-        ensure!(*tlv.tag() == tlv::Tag::PermArDo);
-        if let tlv::Value::Primitive(data) = tlv.value() {
-            let data: &[u8; 8] = (*data).try_into()?;
-            Ok(Self {
-                mno_and_oem: data[MNO_OEM_BYTE] & 0x01 == 1,
-
-                oem_only: data[OEM_ONLY_BYTE] & 0x01 == 1,
-                mno_only: data[MNO_ONLY_BYTE] & 0x01 == 1,
-            })
-        } else {
-            bail!("Invalid content {} in PermArDo", tlv.value());
-        }
-    }
 }
 
 pub struct ApduHeader([u8; APDU_HEADER_LEN]);

@@ -23,6 +23,7 @@ rust_defaults {
         "libanyhow",
         "libbinder_rs",
         "libbssl_crypto",
+        "libder",
         "libhex",
         "libitertools",
         "liblog_rust",

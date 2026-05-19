@@ -17,18 +17,19 @@
 
 use super::*;
 use crate::{
-    access_enforcer::{ARA_D_AID, ARA_M_AID, GET_ALL_APDU, GET_REFRESH_TAG_APDU},
-    ara::{tlv, Rule},
+    access_enforcer::{ARA_M_AID, GET_ALL_APDU, GET_REFRESH_TAG_APDU},
+    ara::{Rule, tlv},
     system_services::{ClientId, MockSystemServices, SeSecurityProfile},
     terminal::Apdu,
     utils::ServiceSpecificException,
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::{
-    ISecureElement::{BnSecureElement, ISecureElement, MockISecureElement},
+    ISecureElement::{self, BnSecureElement},
     LogicalChannelResponse::LogicalChannelResponse,
 };
+
 use binder::ExceptionCode;
-use googletest::{prelude::*, test as gtest, Result};
+use googletest::{Result, prelude::*, test as gtest};
 use mockall::predicate as mp;
 
 const DEFAULT_AID: &[u8] = &[];
@@ -45,7 +46,7 @@ fn create_reader() -> Result<()> {
     let se_binder = mock_se(|_mock| {});
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: true, full_access: false },
+        SeSecurityProfile { use_ara_applet: true, use_arf: true, full_access: false },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(false),
         |_mock| {},
@@ -64,7 +65,7 @@ fn open_and_close_sessions() -> Result<()> {
     });
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: true, full_access: false },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(false),
         |_mock| {},
@@ -110,7 +111,7 @@ fn check_is_secure_element_present(present: bool) -> Result<()> {
     });
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: false, full_access: true },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(true),
         |_mock| {},
@@ -138,7 +139,7 @@ fn close_on_ara_io_error() -> Result<()> {
 
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: true, full_access: false },
+        SeSecurityProfile { use_ara_applet: true, use_arf: true, full_access: false },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(false),
         |mock| {
@@ -176,7 +177,7 @@ fn close_on_open_session_io_error() -> Result<()> {
     let system_services = mock_system_services(
         Ok(se_binder),
         // Full access security profile, to avoid triggering an ARA-M read.
-        SeSecurityProfile { use_ara_applet: false, full_access: true },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(false),
         |mock| {
@@ -218,7 +219,7 @@ fn close_on_transmit_io_error() -> Result<()> {
     let system_services = mock_system_services(
         Ok(se_binder),
         // Full access security profile, to avoid triggering an ARA-M read.
-        SeSecurityProfile { use_ara_applet: false, full_access: true },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(false),
         |mock| {
@@ -260,7 +261,7 @@ fn reset_privileged_caller() -> Result<()> {
 
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: false, full_access: true },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(true),
         |_mock| {},
@@ -284,7 +285,7 @@ fn reset_non_privileged_caller() -> Result<()> {
 
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: false, full_access: false },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: false },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(false),
         |_mock| {},
@@ -315,7 +316,7 @@ fn privileged_caller_can_access_any_applet() -> Result<()> {
 
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: true, full_access: false },
+        SeSecurityProfile { use_ara_applet: true, use_arf: true, full_access: false },
         Ok(vec![]), // No rules allow access
         Ok(true),   // Privileged caller
         |mock| {
@@ -338,41 +339,30 @@ fn privileged_caller_can_access_any_applet() -> Result<()> {
     Ok(())
 }
 
-/// [`Reader`] should handle the case where the ARA-M apple is not present but the ARA-D applet is.
+/// [`Reader`] should handle the case where the ARA-M applet is not present, resulting in a denial.
 #[gtest]
-fn missing_ara_m() -> Result<()> {
+fn missing_ara_m_results_in_denial() -> Result<()> {
     init();
-    let (client_channel_id, _policy) = check_missing_ara_applets(false, true)?;
-    assert!(client_channel_id.is_some());
-    Ok(())
-}
-
-/// [`Reader`] should handle the case where the ARA-D applet is not present but the ARA-M applet is.
-#[gtest]
-fn missing_ara_d() -> Result<()> {
-    init();
-    let (client_channel_id, _policy) = check_missing_ara_applets(true, false)?;
-    assert!(client_channel_id.is_some());
-    Ok(())
-}
-
-/// [`Reader`] should handle the case where both applets are missing, resulting in a denial.
-#[gtest]
-fn missing_both_ara_applets() -> Result<()> {
-    init();
-    let result = check_missing_ara_applets(false, false);
+    let result = check_missing_ara_applet(false);
     assert_eq!(result.unwrap_err().exception_code(), ExceptionCode::SECURITY);
     Ok(())
 }
 
-fn check_missing_ara_applets(
+/// [`Reader`] should handle the case where the ARA-M applet is present, allowing access.
+#[gtest]
+fn ara_m_present_allows_access() -> Result<()> {
+    init();
+    let (client_channel_id, _policy) = check_missing_ara_applet(true)?;
+    assert!(client_channel_id.is_some());
+    Ok(())
+}
+
+fn check_missing_ara_applet(
     ara_m_present: bool,
-    ara_d_present: bool,
 ) -> binder::Result<(Option<ClientChannelId>, AccessPolicy)> {
     let se_binder = mock_se(|mock| {
         mock.expect_isCardPresent().returning(|| Ok(true));
         expect_ara_m_request(mock, ara_m_present);
-        expect_ara_d_request(mock, ara_d_present);
         mock.expect_openLogicalChannel().with(mp::eq(DEFAULT_AID), mp::eq(TEST_P2)).returning(
             move |_aid, _p2| {
                 Ok(LogicalChannelResponse { channelNumber: 1, selectResponse: vec![] })
@@ -381,7 +371,7 @@ fn check_missing_ara_applets(
     });
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: true, full_access: false },
+        SeSecurityProfile { use_ara_applet: true, use_arf: true, full_access: false },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(false),
         |mock| {
@@ -410,7 +400,7 @@ fn use_closed_channel_fails() -> Result<()> {
     let system_services = mock_system_services(
         Ok(se_binder),
         // Full access security profile, to avoid triggering an ARA-M read.
-        SeSecurityProfile { use_ara_applet: false, full_access: true },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
         /* platform_rules */ Ok(vec![]),
         /* is_caller_privileged_result */ Ok(false),
         |mock| {
@@ -458,11 +448,11 @@ fn channel_id_reuse_is_safe() -> Result<()> {
 
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: false, full_access: true },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
         Ok(vec![]),
         Ok(false),
         |mock| {
-            mock.expect_get_client_id().times(2).returning(|| Ok(ClientId::PackageInfo(vec![])));
+            mock.expect_get_client_id().returning(|| Ok(ClientId::PackageInfo(vec![])));
         },
     );
 
@@ -520,11 +510,11 @@ fn closing_session_closes_channels() -> Result<()> {
 
     let system_services = mock_system_services(
         Ok(se_binder),
-        SeSecurityProfile { use_ara_applet: false, full_access: true },
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
         Ok(vec![]),
         Ok(false),
         |mock| {
-            mock.expect_get_client_id().times(2).returning(|| Ok(ClientId::PackageInfo(vec![])));
+            mock.expect_get_client_id().returning(|| Ok(ClientId::PackageInfo(vec![])));
         },
     );
 
@@ -550,61 +540,109 @@ fn closing_session_closes_channels() -> Result<()> {
     Ok(())
 }
 
-fn expect_ara_d_request(mock: &mut MockISecureElement, is_present: bool) {
-    mock.expect_openLogicalChannel().with(mp::eq(ARA_D_AID), mp::eq(0)).returning(
-        move |_aid, _p2| {
-            if is_present {
-                Ok(LogicalChannelResponse { channelNumber: 1, selectResponse: vec![] })
-            } else {
-                service_specific_exception(
-                    ServiceSpecificException::NoSuchElement,
-                    "No such element",
-                )
-            }
+#[gtest]
+fn test_uicc_basic_channel_restriction_denied() -> Result<()> {
+    init();
+
+    // Mock SE HAL: Name is "SIM0". openBasicChannel is NEVER expected to be called!
+    let se_binder = mock_se(|mock| {
+        mock.expect_isCardPresent().returning(|| Ok(true));
+        mock.expect_openBasicChannel().times(0); // MUST NOT BE CALLED!
+        expect_ara_m_request(mock, false); // Symmetrically, register expected ARA-M rule refresh check
+    });
+
+    let system_services = mock_system_services(
+        Ok(se_binder),
+        SeSecurityProfile { use_ara_applet: true, use_arf: false, full_access: false },
+        Ok(vec![]), // No platform rules
+        Ok(false),  // Non-privileged caller
+        |mock| {
+            mock.expect_get_client_id().returning(|| Ok(ClientId::PackageInfo(vec![])));
         },
     );
 
-    if !is_present {
-        return;
-    }
+    // We name the reader starting with "SIM" to trigger the UICC restriction.
+    let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
+    let mut reader = reader_arc.lock().unwrap();
+    let session = reader.open_session()?;
 
-    // The open for the ARA-D applet succeeded, handle retrieval of an allow-all rule.
-    expect_transmit(
-        mock,
-        GET_REFRESH_TAG_APDU,
-        &tlv::Object::new(tlv::Tag::ResponseRefreshTagDo, tlv::Value::Primitive(&[0; 8])).to_ber(),
-    );
+    // Non-carrier-privileged client tries to open basic channel on UICC.
+    let (channel_opt, policy) = reader.open_basic_channel(session, &[], 0x00)?;
 
-    // ARA-D rule set containing a rule that allows all apps access to all applets.
-    let permissive_rule_set = tlv::Object::new(
-        tlv::Tag::ResponseAllRefArDo,
-        tlv::Value::Constructed(vec![tlv::Object::new(
-            tlv::Tag::RefArDo,
-            tlv::Value::Constructed(vec![
-                tlv::Object::new(
-                    tlv::Tag::RefDo,
-                    tlv::Value::Constructed(vec![tlv::Object::new(
-                        tlv::Tag::DeviceAppIdRefDo,
-                        tlv::Value::Primitive(&[/* all apps */]),
-                    )]),
-                ),
-                tlv::Object::new(
-                    tlv::Tag::ArDo,
-                    tlv::Value::Constructed(vec![tlv::Object::new(
-                        tlv::Tag::PermArDo,
-                        tlv::Value::Primitive(&[0, 0, 0, 1, 0, 0, 0, 0 /* Always allow */]),
-                    )]),
-                ),
-            ]),
-        )]),
-    )
-    .to_ber();
+    // It must return None (short-circuit) and policy AccessDenied!
+    assert!(channel_opt.is_none());
+    assert_eq!(policy, AccessPolicy::AccessDenied);
 
-    expect_transmit(mock, GET_ALL_APDU, &permissive_rule_set);
-    mock.expect_closeChannel().returning(|_| Ok(()));
+    Ok(())
 }
 
-fn expect_ara_m_request(mock: &mut MockISecureElement, is_present: bool) {
+#[gtest]
+fn test_uicc_logical_channel_null_aid_denied() -> Result<()> {
+    init();
+
+    // Mock SE HAL: Name is "SIM0". openLogicalChannel is NEVER expected to be called!
+    let se_binder = mock_se(|mock| {
+        mock.expect_isCardPresent().returning(|| Ok(true));
+        mock.expect_openLogicalChannel().times(0); // MUST NOT BE CALLED!
+    });
+
+    let system_services = mock_system_services(
+        Ok(se_binder),
+        SeSecurityProfile { use_ara_applet: true, use_arf: true, full_access: false },
+        Ok(vec![]),
+        Ok(false),
+        |mock| {
+            mock.expect_get_client_id().returning(|| Ok(ClientId::PackageInfo(vec![])));
+        },
+    );
+
+    let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
+    let mut reader = reader_arc.lock().unwrap();
+    let session = reader.open_session()?;
+
+    // Logical channel, empty AID on UICC.
+    let (channel_opt, policy) = reader.open_logical_channel(session, &[], 0x00)?;
+
+    assert!(channel_opt.is_none());
+    assert_eq!(policy, AccessPolicy::AccessDenied);
+
+    Ok(())
+}
+
+#[gtest]
+fn test_uicc_basic_channel_privileged_bypass() -> Result<()> {
+    init();
+
+    // Mock SE HAL: Name is "SIM0". Since it is system-privileged caller, HAL openBasicChannel MUST be called!
+    let se_binder = mock_se(|mock| {
+        mock.expect_isCardPresent().returning(|| Ok(true));
+        mock.expect_openBasicChannel().times(1).returning(|aid, _p2| Ok(aid.to_vec()));
+        mock.expect_closeChannel().returning(|_| Ok(()));
+    });
+
+    let system_services = mock_system_services(
+        Ok(se_binder),
+        SeSecurityProfile { use_ara_applet: true, use_arf: true, full_access: false },
+        Ok(vec![]),
+        Ok(true), // System privileged bypass!
+        |mock| {
+            mock.expect_get_client_id().returning(|| Ok(ClientId::PackageInfo(vec![])));
+        },
+    );
+
+    let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
+    let mut reader = reader_arc.lock().unwrap();
+    let session = reader.open_session()?;
+
+    let (channel_opt, policy) = reader.open_basic_channel(session, &[], 0x00)?;
+
+    assert!(channel_opt.is_some());
+    assert_eq!(policy, AccessPolicy::PrivilegedCaller);
+
+    Ok(())
+}
+
+fn expect_ara_m_request(mock: &mut ISecureElement::MockISecureElement, is_present: bool) {
     mock.expect_openLogicalChannel().with(mp::eq(ARA_M_AID), mp::eq(0)).returning(
         move |_aid, _p2| {
             if is_present {
@@ -664,7 +702,7 @@ fn expect_ara_m_request(mock: &mut MockISecureElement, is_present: bool) {
     mock.expect_closeChannel().returning(|_| Ok(()));
 }
 
-fn expect_transmit(mock: &mut MockISecureElement, apdu: &[u8], response: &[u8]) {
+fn expect_transmit(mock: &mut ISecureElement::MockISecureElement, apdu: &[u8], response: &[u8]) {
     let response = [response, &[0x90, 0x00][..]].concat();
     mock.expect_transmit()
         .times(1)
@@ -678,8 +716,10 @@ fn set_channel(channel: i8, apdu: &[u8]) -> Vec<u8> {
     apdu.0.clone()
 }
 
-fn mock_se(expectations: impl FnOnce(&mut MockISecureElement)) -> Strong<dyn ISecureElement> {
-    let mut se_mock = MockISecureElement::new();
+fn mock_se(
+    expectations: impl FnOnce(&mut ISecureElement::MockISecureElement),
+) -> Strong<dyn ISecureElement::ISecureElement> {
+    let mut se_mock = ISecureElement::MockISecureElement::new();
     se_mock.expect_init().returning(|callback| {
         callback.onStateChange(/* connected */ true, /* reason */ "connected")
     });
@@ -690,7 +730,7 @@ fn mock_se(expectations: impl FnOnce(&mut MockISecureElement)) -> Strong<dyn ISe
 }
 
 fn mock_system_services(
-    se_hal: binder::Result<Strong<dyn ISecureElement>>,
+    se_hal: binder::Result<Strong<dyn ISecureElement::ISecureElement>>,
     security_profile: SeSecurityProfile,
     platform_rules: binder::Result<Vec<Rule>>,
     is_caller_privileged_result: binder::Result<bool>,

@@ -21,15 +21,14 @@
 
 use crate::{
     ara::{
-        build_rules_from_ara_d_tlv, build_rules_from_ara_m_tlv,
+        ApduAccessRule, AppletId, DeviceAppId, Rule, RuleSet, build_rules_from_ara_m_tlv,
         tlv::{self, Parseable, Tag},
-        ApduAccessRule, AppletId, DeviceAppId, Rule, RuleSet,
     },
     system_services::{ClientId, SeSecurityProfile},
     terminal::{ApduResponse, ChannelId, SendSelectOnClose, Terminal},
-    utils::{binder_exception, create_exception_status, TraceResultExt},
+    utils::{ServiceSpecificException, TraceResultExt, binder_exception, create_exception_status},
 };
-use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement as HwSe;
+
 use binder::{
     ExceptionCode::{ILLEGAL_ARGUMENT, ILLEGAL_STATE, SECURITY, SERVICE_SPECIFIC},
     Result,
@@ -46,8 +45,14 @@ pub(crate) const CONFIGURABLE_LE: u8 = 0x00;
 /// AID of ARA-M applet.
 pub const ARA_M_AID: &[u8] = &[0xA0, 0x00, 0x00, 0x01, 0x51, 0x41, 0x43, 0x4C, 0x00];
 
-/// AID of ARA-D applet.
-pub const ARA_D_AID: &[u8] = &[0xA0, 0x00, 0x00, 0x01, 0x51, 0x44, 0x41, 0x43, 0x00];
+/// AID of ISD-R applet.
+pub const ISD_R_AID: &[u8] = &[
+    0xA0, 0x00, 0x00, 0x05, 0x59, 0x10, 0x10, 0xFF, 0xFF, 0xFF, 0xFF, 0x89, 0x00, 0x00, 0x01, 0x00,
+];
+
+pub(crate) fn is_isd_r(aid: &[u8]) -> bool {
+    aid == ISD_R_AID
+}
 
 // APDU to get the ARA refresh tag.
 pub const GET_REFRESH_TAG_APDU: &[u8] = &[0x80, 0xCA, 0xDF, 0x20, CONFIGURABLE_LE];
@@ -62,21 +67,18 @@ pub const GET_NEXT_APDU: &[u8] = &[0x80, 0xCA, 0xFF, 0x60, CONFIGURABLE_LE];
 #[derive(Clone, Copy, Debug)]
 enum RuleType {
     AraM,
-    AraD,
 }
 
 impl RuleType {
     fn aid(&self) -> &'static [u8] {
         match self {
             RuleType::AraM => ARA_M_AID,
-            RuleType::AraD => ARA_D_AID,
         }
     }
 
     fn build_rules(&self, tlv: tlv::Object) -> Result<Vec<Rule>> {
         match self {
             RuleType::AraM => build_rules_from_ara_m_tlv(tlv),
-            RuleType::AraD => build_rules_from_ara_d_tlv(tlv),
         }
         .map_err(|e| {
             create_exception_status(
@@ -110,7 +112,8 @@ impl RuleCache {
             }
             Err(e)
                 if e.exception_code() == SERVICE_SPECIFIC
-                    && e.service_specific_error() == HwSe::NO_SUCH_ELEMENT_ERROR =>
+                    && e.service_specific_error()
+                        == ServiceSpecificException::NoSuchElement as i32 =>
             {
                 info!("No {:?} applet found.", self.rule_type);
                 self.reset();
@@ -168,7 +171,8 @@ impl RuleCache {
 pub struct AccessEnforcer {
     rules: RuleSet,
     ara_m_cache: RuleCache,
-    ara_d_cache: RuleCache,
+    arf_rules: Vec<Rule>,
+    arf_refresh_tag: Option<RefreshTagDo>,
     platform_rules: Vec<Rule>,
     security_profile: SeSecurityProfile,
 }
@@ -178,7 +182,8 @@ impl AccessEnforcer {
         AccessEnforcer {
             rules: RuleSet::new(platform_rules.iter().cloned()),
             ara_m_cache: RuleCache::new(RuleType::AraM),
-            ara_d_cache: RuleCache::new(RuleType::AraD),
+            arf_rules: Vec::new(),
+            arf_refresh_tag: None,
             platform_rules,
             security_profile,
         }
@@ -192,20 +197,58 @@ impl AccessEnforcer {
     ///
     /// Does nothing if the security profile indicates we're not using ARA.
     pub fn update_rule_cache(&mut self, terminal: &mut Terminal) -> Result<()> {
-        if !self.security_profile.use_ara_applet {
-            info!("Ignoring ARA rule update request because platform is not using ARA.");
-            return Ok(());
+        let mut hardware_rules = Vec::new();
+
+        // 1. Attempt rule loading from the primary ARA-M (Access Rule Application - Mobile) applet.
+        if self.security_profile.use_ara_applet {
+            self.ara_m_cache.update(terminal)?;
+            if !self.ara_m_cache.rules.is_empty() {
+                info!("ARA-M rules loaded for {}. Stopping hardware discovery.", terminal.name());
+                hardware_rules = self.ara_m_cache.rules.clone();
+            }
         }
 
-        self.ara_m_cache.update(terminal)?;
-        self.ara_d_cache.update(terminal)?;
+        // 2. Fall back to loading rules from the SIM filesystem using the ARF (Access Rule File / PKCS#15)
+        // directory structure. Symmetrically, this is only attempted for SIM card terminals when the
+        // primary ARA-M applet does not contain any rules.
+        if hardware_rules.is_empty()
+            && self.security_profile.use_arf
+            && terminal.name().starts_with("SIM")
+        {
+            info!("Attempting ARF fallback for {}", terminal.name());
+            for aid in [crate::arf::PKCS15_AID, crate::arf::GPAC_ARF_AID] {
+                match terminal.open_logical_channel(aid, 0x00) {
+                    Ok(Some(channel_id)) => {
+                        let handler = crate::arf::PKCS15Handler::new(channel_id);
+                        if let Ok((rules, tag)) = handler.load_rules(terminal) {
+                            if !rules.is_empty() {
+                                info!(
+                                    "Successfully loaded {} ARF rules using AID {}",
+                                    rules.len(),
+                                    hex::encode(aid)
+                                );
+                                self.arf_rules = rules.clone();
+                                self.arf_refresh_tag = tag.map(RefreshTagDo);
+                                hardware_rules = rules;
+                                let _ =
+                                    terminal.close_channel(channel_id, SendSelectOnClose(false));
+                                break;
+                            }
+                        }
+                        let _ = terminal.close_channel(channel_id, SendSelectOnClose(false));
+                    }
+                    _ => trace!("ARF AID {} not available", hex::encode(aid)),
+                }
+            }
+        }
+
+        // 3. Compile the final active rule set by merging the single active hardware-retrieved rules
+        // source with the local platform-provided XML overrides.
         self.rules = RuleSet::new(
-            self.ara_d_cache
-                .rules
-                .iter()
-                .chain(self.ara_m_cache.rules.iter())
-                .chain(self.platform_rules.iter())
-                .cloned(),
+            hardware_rules
+                .into_iter()
+                .chain(self.platform_rules.iter().cloned())
+                .collect::<Vec<_>>(),
         );
 
         Ok(())
@@ -215,7 +258,8 @@ impl AccessEnforcer {
     /// refresh tags to force re-reading.
     pub fn reset(&mut self) {
         self.ara_m_cache.reset();
-        self.ara_d_cache.reset();
+        self.arf_rules.clear();
+        self.arf_refresh_tag = None;
         self.rules = RuleSet::new(self.platform_rules.iter().cloned());
     }
 
@@ -237,6 +281,11 @@ impl AccessEnforcer {
         }
     }
 
+    /// Check if the specified app has carrier privilege.
+    pub fn check_carrier_privilege(&self, app: &DeviceAppId) -> bool {
+        self.rules.check_carrier_privilege(app)
+    }
+
     /// Determine if the caller should receive NFC events for the specified [`ClientId`]s.
     pub fn is_nfc_event_allowed(
         &self,
@@ -251,7 +300,7 @@ impl AccessEnforcer {
     }
 
     pub fn have_applet_rules(&self) -> bool {
-        self.ara_m_cache.refresh_tag.is_some() || self.ara_d_cache.refresh_tag.is_some()
+        !self.ara_m_cache.rules.is_empty() || !self.arf_rules.is_empty()
     }
 }
 
@@ -366,6 +415,25 @@ impl RefreshTagDo {
                 ILLEGAL_STATE,
                 &format!("Invalid content {} in ResponseRefreshTagDo", tlv_obj.value()),
             ),
+        }
+    }
+}
+
+impl From<&ClientId> for DeviceAppId {
+    fn from(client_id: &ClientId) -> Self {
+        match client_id {
+            ClientId::PackageInfo(package_infos) => {
+                let mut sha1s = Vec::new();
+                let mut sha256s = Vec::new();
+                let mut package_names = Vec::new();
+                for info in package_infos {
+                    sha1s.extend(info.sha1s.iter().cloned());
+                    sha256s.extend(info.sha256s.iter().cloned());
+                    package_names.push(info.package_name.clone());
+                }
+                DeviceAppId::new_apk(sha256s, sha1s, package_names)
+            }
+            ClientId::Uuids(uuids) => DeviceAppId::new_apk(Vec::new(), uuids.to_vec(), Vec::new()),
         }
     }
 }

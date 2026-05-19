@@ -254,14 +254,18 @@ fn test_invalid_apdu_rule() -> Result<()> {
     init();
 
     // Wrong content types
-    assert!(ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Empty))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid content Empty"));
-    assert!(ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Constructed(vec![])))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid content Constructed"));
+    assert!(
+        ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Empty))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid content Empty")
+    );
+    assert!(
+        ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Constructed(vec![])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid content Constructed")
+    );
 
     // Allowed to be empty, defaults to Never
     assert_eq!(
@@ -270,16 +274,20 @@ fn test_invalid_apdu_rule() -> Result<()> {
     );
 
     // Invalid single-byte value:
-    assert!(ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Primitive(&[2])))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid data byte"));
+    assert!(
+        ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Primitive(&[2])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid data byte")
+    );
 
     // Invalid filter length
-    assert!(ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Primitive(&[2, 3])))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid ApduFilters in data"));
+    assert!(
+        ApduAccessRule::from_tlv(Object::new(Tag::ApduArDo, Value::Primitive(&[2, 3])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid ApduFilters in data")
+    );
 
     Ok(())
 }
@@ -289,31 +297,41 @@ fn test_invalid_nfc_rule() -> Result<()> {
     init();
 
     // Wrong content types
-    assert!(NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Empty))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid content Empty"));
+    assert!(
+        NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Empty))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid content Empty")
+    );
 
-    assert!(NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Constructed(vec![])))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid content Constructed"));
+    assert!(
+        NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Constructed(vec![])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid content Constructed")
+    );
 
     // Data must be a single byte
-    assert!(NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Primitive(&[])))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid data"));
-    assert!(NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Primitive(&[1, 1])))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid data"));
+    assert!(
+        NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Primitive(&[])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid data")
+    );
+    assert!(
+        NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Primitive(&[1, 1])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid data")
+    );
 
     // Invalid value (valid values are 0 and 1)
-    assert!(NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Primitive(&[3])))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid data"));
+    assert!(
+        NfcAccessRule::from_tlv(Object::new(Tag::NfcArDo, Value::Primitive(&[3])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid data")
+    );
 
     Ok(())
 }
@@ -323,26 +341,26 @@ fn test_invalid_device_app_ref() -> Result<()> {
     init();
 
     // Invalid content type
-    assert!(DeviceAppIdRef::from_tlv(Object::new(
-        Tag::DeviceAppIdRefDo,
-        Value::Constructed(vec![])
-    ))
-    .unwrap_err()
-    .to_string()
-    .contains("Invalid content Constructed"));
+    assert!(
+        DeviceAppIdRef::from_tlv(Object::new(Tag::DeviceAppIdRefDo, Value::Constructed(vec![])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid content Constructed")
+    );
 
     // Invalid content data length (must be 20 or 32 bytes)
-    assert!(DeviceAppIdRef::from_tlv(Object::new(Tag::DeviceAppIdRefDo, Value::Primitive(&[])))
-        .unwrap_err()
-        .to_string()
-        .contains("Invalid DeviceAppId content length"));
-    assert!(DeviceAppIdRef::from_tlv(Object::new(
-        Tag::DeviceAppIdRefDo,
-        Value::Primitive(&[1; 5])
-    ))
-    .unwrap_err()
-    .to_string()
-    .contains("Invalid DeviceAppId content length"));
+    assert!(
+        DeviceAppIdRef::from_tlv(Object::new(Tag::DeviceAppIdRefDo, Value::Primitive(&[])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid DeviceAppId content length")
+    );
+    assert!(
+        DeviceAppIdRef::from_tlv(Object::new(Tag::DeviceAppIdRefDo, Value::Primitive(&[1; 5])))
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid DeviceAppId content length")
+    );
 
     Ok(())
 }
@@ -418,21 +436,6 @@ fn test_invalid_match_criteria_structure() -> Result<()> {
         contains_substring("Invalid tag PkgRefDo")
     );
 
-    // AID and PKG-REF (mix of ARA-M and ARA-D elements, parsed as ARA-D)
-    expect_that!(
-        AraDMatchCriteria::from_tlv(Object::new(
-            Tag::RefDo,
-            Value::Constructed(vec![
-                Object::new(Tag::AidRefDoImplicit, Value::Empty),
-                Object::new(Tag::PkgRefDo, Value::Empty),
-            ])
-        ),)
-        .unwrap_err()
-        .root_cause()
-        .to_string(),
-        contains_substring("Invalid tag AidRefDoImplicit")
-    );
-
     // Invalid content type
     expect_that!(
         AraMMatchCriteria::from_tlv(Object::new(Tag::RefDo, Value::Primitive(&[])))
@@ -489,13 +492,12 @@ fn test_invalid_applet_ref() -> Result<()> {
     );
 
     // AID ref with invalid content
-    assert!(AppletRef::from_tlv(Object::new(
-        Tag::AidRefDoSpecificApplet,
-        Value::Constructed(vec![])
-    ))
-    .unwrap_err()
-    .to_string()
-    .contains("Found invalid content"));
+    assert!(
+        AppletRef::from_tlv(Object::new(Tag::AidRefDoSpecificApplet, Value::Constructed(vec![])))
+            .unwrap_err()
+            .to_string()
+            .contains("Found invalid content")
+    );
 
     // Wrong tag
     assert_that!(
@@ -592,8 +594,7 @@ fn test_ara_m_zen_rule_set() -> Result<()> {
     let app1 = &DeviceAppId::new_apk(vec![[1; 32].into()], vec![[1; 20].into()], vec![]);
     let app2 = &DeviceAppId::new_apk(vec![[2; 32].into()], vec![], vec![]);
     let app3 = &DeviceAppId::new_apk(vec![[3; 32].into()], vec![], vec![]);
-    let app4 = &DeviceAppId::new_apk(vec![[4; 32].into()], vec![], vec!["the_package".to_owned()]);
-    let app5 = &DeviceAppId::new_system_component(vec![[5; 20].into()]);
+    let app4 = &DeviceAppId::new_system_component(vec![[4; 20].into()]);
 
     let applet0 = &AppletId::new(&[0; 5]);
     let applet1 = &AppletId::new(&[1; 5]);
@@ -647,40 +648,19 @@ fn test_ara_m_zen_rule_set() -> Result<()> {
             access_rule(apdu_access_always(), nfc_access_always()),
         ),
         // But also define a rule for app0 access to applet4.  This "shadows" the previous rule,
-        // preventing any app other than app0 (and app4, due to carrier access rules, see below)
-        // from using applet4.
+        // preventing any app other than app0 from using applet4.
         rule(
             matcher(match_aid(applet4), match_app_sha256(app0)),
             access_rule(apdu_access_always(), nfc_access_never()),
         ),
         // Allow app 5, a system component, access to applet2, but APDU only, no NFC.
         rule(
-            matcher(match_aid(applet2), match_uuid(app5)),
+            matcher(match_aid(applet2), match_uuid(app4)),
             access_rule(apdu_access_always(), nfc_access_never()),
         ),
     ]);
 
-    let ara_d_rule_set = rule_set(vec![
-        // Allow app 4 carrier-privileged access, but only with right package name.
-        // Carrier-privilege allows access to all apps and does not participate in shadowing, so
-        // app4 also has access to applet4.
-        rule(
-            match_carrier(app4),
-            tlv::Object::new(
-                tlv::Tag::ArDo,
-                tlv::Value::Constructed(vec![tlv::Object::new(
-                    tlv::Tag::PermArDo,
-                    tlv::Value::Primitive(&[0, 0, 0, 1, 0, 0, 0, 0 /* Always allow */]),
-                )]),
-            ),
-        ),
-    ]);
-
-    let rules = RuleSet::new(
-        build_rules_from_ara_m_tlv(ara_m_rule_set)?
-            .into_iter()
-            .chain(build_rules_from_ara_d_tlv(ara_d_rule_set)?.into_iter()),
-    );
+    let rules = RuleSet::new(build_rules_from_ara_m_tlv(ara_m_rule_set)?);
 
     trace!("Zen RuleSet: {rules:#?}");
 
@@ -757,25 +737,8 @@ fn test_ara_m_zen_rule_set() -> Result<()> {
     assert_eq!(rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Never);
     assert!(!rules.check_nfc(test_app, &AppletId::DefaultApplet));
 
-    // App4 has carrier access (meaning access to everything), with the correct package name.
+    // App4 has access to applet2, APDU only, and applet0, which is open access.
     let test_app = &app4;
-    assert_eq!(rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, applet0));
-    assert_eq!(rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, applet1));
-    assert_eq!(rules.get_apdu_rule(test_app, applet2), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, applet2));
-    assert_eq!(rules.get_apdu_rule(test_app, applet3), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, applet3));
-    assert_eq!(rules.get_apdu_rule(test_app, applet4), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, applet4));
-    assert_eq!(rules.get_apdu_rule(test_app, applet5), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, applet5));
-    assert_eq!(rules.get_apdu_rule(test_app, &AppletId::DefaultApplet), ApduAccessRule::Always);
-    assert!(rules.check_nfc(test_app, &AppletId::DefaultApplet));
-
-    // App5 has access to applet4, APDU only, and applet0, which is open access.
-    let test_app = &app5;
     assert_eq!(rules.get_apdu_rule(test_app, applet0), ApduAccessRule::Always);
     assert!(rules.check_nfc(test_app, applet0));
     assert_eq!(rules.get_apdu_rule(test_app, applet1), ApduAccessRule::Never);
@@ -1752,6 +1715,43 @@ fn test_from_legacy_arf_data_invalid_garbage_bail() -> Result<()> {
     Ok(())
 }
 
+#[gtest]
+fn test_new_arf_rule_hash_validation() -> Result<()> {
+    init();
+
+    // Valid 32-byte hash (SHA-256) -> Success
+    let valid_sha256 = vec![0xAA; 32];
+    let rule = Rule::new_arf_rule(vec![0x11, 0x22], Some(valid_sha256), &[], &[]);
+    assert!(rule.is_ok());
+
+    // Valid 20-byte hash (SHA-1 / UUID) -> Success
+    let valid_sha1 = vec![0xBB; 20];
+    let rule = Rule::new_arf_rule(vec![0x11, 0x22], Some(valid_sha1), &[], &[]);
+    assert!(rule.is_ok());
+
+    // Empty hash -> Success (converts to AllApplications)
+    let rule = Rule::new_arf_rule(vec![0x11, 0x22], None, &[], &[]);
+    assert!(rule.is_ok());
+    let rule = Rule::new_arf_rule(vec![0x11, 0x22], Some(vec![]), &[], &[]);
+    assert!(rule.is_ok());
+
+    // Invalid 16-byte hash -> Error
+    let invalid_hash = vec![0xCC; 16];
+    let rule = Rule::new_arf_rule(vec![0x11, 0x22], Some(invalid_hash), &[], &[]);
+    assert!(rule.is_err());
+    expect_that!(
+        rule.unwrap_err().to_string(),
+        contains_substring("Invalid hash length: 16. Expected 20 or 32 bytes.")
+    );
+
+    // Invalid 5-byte hash -> Error
+    let invalid_hash = vec![0xDD; 5];
+    let rule = Rule::new_arf_rule(vec![0x11, 0x22], Some(invalid_hash), &[], &[]);
+    assert!(rule.is_err());
+
+    Ok(())
+}
+
 pub fn match_any_aid() -> Object<'static> {
     Object::new(Tag::AidRefDoSpecificApplet, Value::Empty)
 }
@@ -1784,10 +1784,6 @@ pub fn match_app_sha256(app: &DeviceAppId) -> Object<'_> {
     }
 }
 
-pub fn match_package(pkg_name: &str) -> Object<'_> {
-    Object::new(Tag::PkgRefDo, Value::Primitive(pkg_name.as_bytes()))
-}
-
 pub fn match_app_sha1(app: &DeviceAppId) -> Object<'_> {
     match app {
         DeviceAppId::Apk { sha256s: _, sha1s, package_names: _ } => {
@@ -1808,17 +1804,6 @@ pub fn match_uuid(app: &DeviceAppId) -> Object<'_> {
 
 pub fn matcher<'a>(aid_ref: Object<'a>, app_ref: Object<'a>) -> Object<'a> {
     Object::new(Tag::RefDo, Value::Constructed(vec![aid_ref, app_ref]))
-}
-
-pub fn match_carrier(app: &DeviceAppId) -> Object<'_> {
-    let mut vec = vec![match_app_sha256(app)];
-    match app {
-        DeviceAppId::Apk { sha256s: _, sha1s: _, package_names } => {
-            vec.push(match_package(&package_names[0]))
-        }
-        DeviceAppId::SystemComponent { uuids: _ } => unreachable!(),
-    }
-    Object::new(Tag::RefDo, Value::Constructed(vec))
 }
 
 pub fn apdu_access_never() -> Option<Object<'static>> {

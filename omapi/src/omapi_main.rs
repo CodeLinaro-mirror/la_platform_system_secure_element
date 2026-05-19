@@ -15,7 +15,7 @@
 //! This module implements ISecureElementService, which provides GP OMAPI.
 
 use log::{error, info};
-use omapi::{initialize_logging, is_debuggable_build, AndroidSystemServices, SecureElementService};
+use omapi::{AndroidSystemServices, SecureElementService, initialize_logging, is_debuggable_build};
 use std::{panic, sync::Arc};
 
 const VSTABLE_SECURE_ELEMENT_SERVICE: &str = "android.se.omapi.ISecureElementService/default";

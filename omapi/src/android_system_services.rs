@@ -15,13 +15,13 @@
 //! This module provides an Android-specific implementation of the [`SystemServices`] trait.
 
 use crate::{
-    ara::{parse_xml_rules, Rule, Sha1DigestOrUuid},
+    ara::{Rule, Sha1DigestOrUuid, parse_xml_rules},
     system_services::{ClientId, PackageInfo, SeSecurityProfile, SystemServices, WaitForReader},
     utils::create_exception_status,
-    uuid_mapping::{parse_uuid_mappings, UuidMapping},
+    uuid_mapping::{UuidMapping, parse_uuid_mappings},
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement::ISecureElement;
-use binder::{binder_impl::IBinderInternal, ExceptionCode::ILLEGAL_ARGUMENT, Result, Strong};
+use binder::{ExceptionCode::ILLEGAL_ARGUMENT, Result, Strong, binder_impl::IBinderInternal};
 use itertools::Itertools;
 use log::{debug, error, info, trace, warn};
 use packagemanager_aidl::aidl::android::content::pm::{
@@ -187,19 +187,24 @@ impl SystemServices for AndroidSystemServices {
             // system properties.
             let non_persist_profile = system_properties::read(PROP_SE_SECURITY_PROFILE)
                 .unwrap_or(None)
+                .filter(|s| !s.is_empty())
                 .unwrap_or("useara usearf".to_owned());
             let profile = system_properties::read(PROP_SE_PERSIST_SECURITY_PROFILE)
                 .unwrap_or(None)
+                .filter(|s| !s.is_empty())
                 .unwrap_or(non_persist_profile);
 
-            let use_ara_applet = profile.contains("useara");
+            let use_ara_applet = profile.contains("useara") || profile.contains("fullaccess");
+            let use_arf = profile.contains("usearf") || profile.contains("fullaccess");
             let full_access = profile.contains("fullaccess");
 
-            info!("This is a debug build.  Per system property configuration, use_ara={use_ara_applet}, full_access={full_access}.");
-            SeSecurityProfile { use_ara_applet, full_access }
+            info!(
+                "This is a debug build. Per system property configuration, use_ara={use_ara_applet}, use_arf={use_arf}, full_access={full_access}."
+            );
+            SeSecurityProfile { use_ara_applet, use_arf, full_access }
         } else {
             // Release builds must apply security rules.
-            SeSecurityProfile { use_ara_applet: true, full_access: false }
+            SeSecurityProfile { use_ara_applet: true, use_arf: true, full_access: false }
         }
     }
 

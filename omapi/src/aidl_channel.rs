@@ -19,7 +19,7 @@ use crate::{
     ara::ApduHeader,
     reader::{AccessPolicy, ClientChannelId, Reader},
     terminal::SendSelectOnClose,
-    utils::{binder_exception, create_exception_status, TraceResultExt},
+    utils::{TraceResultExt, binder_exception, create_exception_status},
 };
 use android_se_omapi::aidl::android::se::omapi::{
     ISecureElementChannel::{BnSecureElementChannel, ISecureElementChannel},
