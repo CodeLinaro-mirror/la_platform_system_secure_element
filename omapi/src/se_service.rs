@@ -204,8 +204,10 @@ impl binder::Interface for SecureElementService {
         for (name, reader_refs) in &*readers {
             info!("Dumping reader: {}", name);
             let mut reader = reader_refs.reader_arc.lock().unwrap();
-            if let Err(e) = reader.update_rules() {
-                error!("Failed to update rules for reader {name} during dump: {e}");
+            if !reader.rules_read() {
+                if let Err(e) = reader.update_rules() {
+                    error!("Failed to update rules for reader {name} during dump: {e}");
+                }
             }
             reader.dump(writer).map_err(|e| {
                 error!("Failed to dump reader {name}: {e}");

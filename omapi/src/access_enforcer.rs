@@ -190,6 +190,7 @@ pub struct AccessEnforcer {
     arf_refresh_tag: Option<RefreshTagDo>,
     platform_rules: Vec<Rule>,
     security_profile: SeSecurityProfile,
+    rules_read: bool,
 }
 
 impl AccessEnforcer {
@@ -201,6 +202,7 @@ impl AccessEnforcer {
             arf_refresh_tag: None,
             platform_rules,
             security_profile,
+            rules_read: false,
         }
     }
 
@@ -274,6 +276,7 @@ impl AccessEnforcer {
                 .collect::<Vec<_>>(),
         );
 
+        self.rules_read = true;
         Ok(())
     }
 
@@ -284,6 +287,11 @@ impl AccessEnforcer {
         self.arf_rules.clear();
         self.arf_refresh_tag = None;
         self.rules = RuleSet::new(self.platform_rules.iter().cloned());
+        self.rules_read = false;
+    }
+
+    pub(crate) fn rules_read(&self) -> bool {
+        self.rules_read
     }
 
     /// Get APDU access policy for the specified AID, for the current caller.
