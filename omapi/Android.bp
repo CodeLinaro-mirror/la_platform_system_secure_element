@@ -70,47 +70,19 @@ rust_test {
     features: ["disallow_unknown_ara_tags"],
 }
 
-prebuilt_etc {
-    name: "omapi.rc",
-    src: select(release_flag("RELEASE_NATIVE_OMAPI"), {
-        true: "omapi_enabled.rc",
-        default: "omapi_disabled.rc",
-    }),
-    sub_dir: "init",
-    filename: "omapi.rc",
-}
-
-genrule {
-    name: "omapi_build_config",
-    out: ["omapi_build_config.rs"],
-    cmd: select(release_flag("RELEASE_NATIVE_OMAPI"), {
-        true: "echo 'const DEFAULT_BACKEND: &str = \"rust\";' > $(out)",
-        default: "echo 'const DEFAULT_BACKEND: &str = \"java\";' > $(out)",
-    }),
-}
-
 rust_binary {
     name: "omapi",
+    init_rc: ["omapi.rc"],
     vintf_fragment_modules: [
         "omapi.xml",
     ],
-    srcs: [
-        "src/omapi_main.rs",
-        ":omapi_build_config",
-    ],
+    srcs: ["src/omapi_main.rs"],
     rustlibs: [
         "libandroid_logger",
         "libbinder_rs",
         "liblog_rust",
         "libomapi",
-        "librustutils",
     ],
-    required: ["omapi.rc"] + select(release_flag("RELEASE_NATIVE_OMAPI"), {
-        true: [
-            "SecureElement",
-        ],
-        default: [],
-    }),
 }
 
 vintf_fragment {
