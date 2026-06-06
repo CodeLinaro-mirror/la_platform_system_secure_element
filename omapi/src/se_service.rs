@@ -16,14 +16,14 @@ use crate::{
     aidl_reader::AidlReader,
     reader::Reader,
     system_services::{SystemServices, WaitForReader},
-    utils::{binder_exception, create_exception_status, TraceResultExt},
+    utils::{TraceResultExt, binder_exception, create_exception_status},
 };
 use android_se_omapi::aidl::android::se::omapi::{
     ISecureElementReader::ISecureElementReader,
     ISecureElementService::{BnSecureElementService, ISecureElementService},
 };
 use binder::{ExceptionCode::ILLEGAL_ARGUMENT, Result, Strong};
-use log::{debug, info, trace};
+use log::{debug, error, info, trace};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -90,7 +90,31 @@ impl SecureElementService {
     }
 }
 
-impl binder::Interface for SecureElementService {}
+impl binder::Interface for SecureElementService {
+    fn dump(
+        &self,
+        writer: &mut dyn std::io::Write,
+        _args: &[&std::ffi::CStr],
+    ) -> std::result::Result<(), binder::StatusCode> {
+        info!("SecureElementService::dump called, found {} readers", self.readers.len());
+        let mut sorted_keys: Vec<&String> = self.readers.keys().collect();
+        sorted_keys.sort();
+        for name in sorted_keys {
+            info!("Dumping reader: {}", name);
+            if let Some(reader_refs) = self.readers.get(name) {
+                let mut reader = reader_refs.reader_arc.lock().unwrap();
+                if let Err(e) = reader.update_rules() {
+                    error!("Failed to update rules for reader {name} during dump: {e}");
+                }
+                reader.dump(writer).map_err(|e| {
+                    error!("Failed to dump reader {name}: {e}");
+                    binder::StatusCode::INVALID_OPERATION
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
 
 impl ISecureElementService for SecureElementService {
     fn getReaders(&self) -> Result<Vec<String>> {

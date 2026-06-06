@@ -58,6 +58,8 @@ pub trait SystemServices: std::fmt::Debug + Send + Sync {
 pub struct SeSecurityProfile {
     /// If true, rules are read from the ARA applet and may provide access.
     pub use_ara_applet: bool,
+    /// If true, rules are read from the ARF filesystem and may provide access.
+    pub use_arf: bool,
     /// If true, all access is allowed.
     pub full_access: bool,
 }

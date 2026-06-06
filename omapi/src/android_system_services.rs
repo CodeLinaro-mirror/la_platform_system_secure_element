@@ -15,22 +15,19 @@
 //! This module provides an Android-specific implementation of the [`SystemServices`] trait.
 
 use crate::{
-    ara::{parse_xml_rules, Rule, Sha1DigestOrUuid},
+    ara::{Rule, Sha1DigestOrUuid, parse_xml_rules},
     system_services::{ClientId, PackageInfo, SeSecurityProfile, SystemServices, WaitForReader},
     utils::create_exception_status,
-    uuid_mapping::{parse_uuid_mappings, UuidMapping},
+    uuid_mapping::{UuidMapping, parse_uuid_mappings},
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement::ISecureElement;
-use binder::{
-    binder_impl::IBinderInternal,
-    ExceptionCode::{ILLEGAL_ARGUMENT, ILLEGAL_STATE},
-    Result, Strong,
-};
+use binder::{ExceptionCode::ILLEGAL_ARGUMENT, Result, Strong, binder_impl::IBinderInternal};
 use itertools::Itertools;
-use log::{debug, error, info, trace};
+use log::{debug, error, info, trace, warn};
 use packagemanager_aidl::aidl::android::content::pm::{
     IPackageManagerNative::IPackageManagerNative, PackageInfoNative::PackageInfoNative,
 };
+use rustutils::android::system_properties;
 use std::{fs::File, sync::Mutex};
 
 #[cfg(test)]
@@ -91,7 +88,9 @@ impl AndroidSystemServicesData {
             // We use [`binder::check_interface`] because the PackageManager is not available
             // during early boot and blocking here would block all early usage of OMAPI.
             let pm: Strong<dyn IPackageManagerNative> =
-                binder::check_interface(PACKAGE_MANAGER_NATIVE_SERVICE)?;
+                binder::check_interface(PACKAGE_MANAGER_NATIVE_SERVICE).inspect_err(|e| {
+                    warn!("Couldn't get PackageManager because {e}. This is normal during boot.")
+                })?;
             *pm_opt = Some(pm);
         }
         Ok(pm_opt.as_ref().unwrap().clone())
@@ -99,9 +98,6 @@ impl AndroidSystemServicesData {
 
     fn get_caller_package_info(&self, caller_uid: i32) -> Vec<PackageInfo> {
         self.get_package_manager()
-            .inspect_err(|e| {
-                info!("Unable to get package manager because {e}. This is normal in early boot.")
-            })
             .map(|package_manager| -> Vec<PackageInfo> {
                 trace!("Getting package info for {caller_uid}");
                 package_manager
@@ -130,7 +126,10 @@ impl AndroidSystemServicesData {
     }
 
     fn is_uid_privileged(&self, caller_uid: i32) -> Result<bool> {
-        let package_manager = self.get_package_manager()?;
+        let Ok(package_manager) = self.get_package_manager() else {
+            // Assume unprivileged if PackageManager is unavailable.
+            return Ok(false);
+        };
 
         let package_names: Vec<String> = package_manager.getNamesForUids(&[caller_uid])?;
 
@@ -186,21 +185,26 @@ impl SystemServices for AndroidSystemServices {
         if is_debuggable_build() {
             // For eng and userdebug builds we potentially skip/avoid ARA, depending on some
             // system properties.
-            let non_persist_profile = rustutils::system_properties::read(PROP_SE_SECURITY_PROFILE)
+            let non_persist_profile = system_properties::read(PROP_SE_SECURITY_PROFILE)
                 .unwrap_or(None)
+                .filter(|s| !s.is_empty())
                 .unwrap_or("useara usearf".to_owned());
-            let profile = rustutils::system_properties::read(PROP_SE_PERSIST_SECURITY_PROFILE)
+            let profile = system_properties::read(PROP_SE_PERSIST_SECURITY_PROFILE)
                 .unwrap_or(None)
+                .filter(|s| !s.is_empty())
                 .unwrap_or(non_persist_profile);
 
-            let use_ara_applet = profile.contains("useara");
+            let use_ara_applet = profile.contains("useara") || profile.contains("fullaccess");
+            let use_arf = profile.contains("usearf") || profile.contains("fullaccess");
             let full_access = profile.contains("fullaccess");
 
-            info!("This is a debug build.  Per system property configuration, use_ara={use_ara_applet}, full_access={full_access}.");
-            SeSecurityProfile { use_ara_applet, full_access }
+            info!(
+                "This is a debug build. Per system property configuration, use_ara={use_ara_applet}, use_arf={use_arf}, full_access={full_access}."
+            );
+            SeSecurityProfile { use_ara_applet, use_arf, full_access }
         } else {
             // Release builds must apply security rules.
-            SeSecurityProfile { use_ara_applet: true, full_access: false }
+            SeSecurityProfile { use_ara_applet: true, use_arf: true, full_access: false }
         }
     }
 
@@ -246,23 +250,16 @@ impl SystemServices for AndroidSystemServices {
 
             info!("Parsing platform rules file: {path}");
 
-            let xml_rules = parse_xml_rules(file)
-                .map_err(|e| {
-                    create_exception_status(
-                        ILLEGAL_STATE,
-                        &format!("Error parsing XML access rules {path}: {e}"),
-                    )
-                })?
-                .ref_ar_do;
-
-            for xml_rule in xml_rules {
-                let ara_rule = Rule::from_xml(xml_rule).map_err(|e| {
-                    create_exception_status(
-                        ILLEGAL_STATE,
-                        &format!("Error converting XML access rules {path}: {e}"),
-                    )
-                })?;
-                result.push(ara_rule);
+            match parse_xml_rules(file) {
+                Ok(rule_set) => {
+                    for xml_rule in rule_set.ref_ar_do {
+                        match Rule::from_xml(xml_rule) {
+                            Ok(ara_rule) => result.push(ara_rule),
+                            Err(e) => error!("Error converting XML access rule in {path}: {e}"),
+                        }
+                    }
+                }
+                Err(e) => error!("Error parsing XML access rules in {path}: {e}"),
             }
         }
         Ok(result)
@@ -275,7 +272,7 @@ impl SystemServices for AndroidSystemServices {
 
 /// Returns true if the current build is debuggable.
 pub fn is_debuggable_build() -> bool {
-    rustutils::system_properties::read_bool(DEBUG_BUILD_PROPERTY, false).unwrap_or(false)
+    system_properties::read_bool(DEBUG_BUILD_PROPERTY, false).unwrap_or(false)
 }
 
 fn convert_native_package_info(info: PackageInfoNative) -> PackageInfo {
@@ -285,7 +282,7 @@ fn convert_native_package_info(info: PackageInfoNative) -> PackageInfo {
 }
 
 fn read_uuid_mappings() -> Result<Vec<UuidMapping>> {
-    let product_sku = rustutils::system_properties::read(PROP_PRODUCT_HARDWARE_SKU)
+    let product_sku = system_properties::read(PROP_PRODUCT_HARDWARE_SKU)
         .unwrap_or(None)
         .unwrap_or("config".to_owned());
     let config_file_name =
@@ -295,13 +292,10 @@ fn read_uuid_mappings() -> Result<Vec<UuidMapping>> {
     for entry in config_files(&config_file_name) {
         let Some((path, file)) = entry? else { continue };
         info!("Parsing UUID mapping file: {path}");
-        let mappings = parse_uuid_mappings(file).map_err(|e| {
-            create_exception_status(
-                ILLEGAL_STATE,
-                &format!("Error parsing UUID mapping file {path}: {e}"),
-            )
-        })?;
-        result.extend(mappings);
+        match parse_uuid_mappings(file) {
+            Ok(mappings) => result.extend(mappings),
+            Err(e) => error!("Error parsing UUID mapping file {path}: {e}"),
+        }
     }
     Ok(result)
 }
@@ -315,10 +309,10 @@ fn config_files(file_name: &str) -> impl Iterator<Item = Result<Option<(String, 
                 info!("No config file found at {path}");
                 Ok(None)
             }
-            Err(e) => Err(create_exception_status(
-                ILLEGAL_STATE,
-                &format!("Error attempting to open config file {path}: {e}"),
-            )),
+            Err(e) => {
+                error!("Error attempting to open config file {path}: {e}");
+                Ok(None)
+            }
         }
     })
 }

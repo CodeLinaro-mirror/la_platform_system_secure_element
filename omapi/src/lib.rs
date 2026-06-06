@@ -22,6 +22,7 @@ mod aidl_reader;
 mod aidl_session;
 mod android_system_services;
 mod ara;
+mod arf;
 mod reader;
 mod se_service;
 mod system_services;
@@ -29,8 +30,9 @@ mod terminal;
 mod utils;
 mod uuid_mapping;
 
-pub use android_system_services::{is_debuggable_build, AndroidSystemServices};
+pub use android_system_services::{AndroidSystemServices, is_debuggable_build};
 pub use se_service::SecureElementService;
+pub use utils::initialize_logging;
 
 #[cfg(test)]
 mod test;

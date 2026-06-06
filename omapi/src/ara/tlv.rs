@@ -60,7 +60,7 @@ impl<'a> Object<'a> {
         &self.tag
     }
 
-    pub fn value(&self) -> &Value {
+    pub fn value(&self) -> &Value<'_> {
         &self.value
     }
 
@@ -158,7 +158,7 @@ pub struct Header {
 }
 
 impl Header {
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.length.0
     }
 }
@@ -207,6 +207,9 @@ impl Asn1Length {
 
 /// The set of supported tags.  Additional tags can be added if needed, though unknown tags are
 /// handled cleanly as [`Tag::Unknown`].
+///
+/// TODO(b/510199254): Consider integrating ASN.1/PKCS#15 standard tags (0x04, 0x80, 0xA1) here
+/// if we decide to unify legacy SIM rules parsing with the main TLV engine.
 #[derive(Display, Debug, Clone, EnumIter, PartialEq)]
 pub enum Tag {
     AidRefDoSpecificApplet,
@@ -293,7 +296,7 @@ impl Parseable<'_> for Tag {
 /// Parse the provided buffer, returning an [`Object`] representing the parsed data and a slice
 /// that references the unused portion of the buffer (if any; callers should probably assume that
 /// a non-empty unused buffer means the input data was malformed).
-pub fn parse(input: &[u8]) -> Result<(Object, &[u8]), TlvParseError> {
+pub fn parse(input: &[u8]) -> Result<(Object<'_>, &[u8]), TlvParseError> {
     Object::parse(input)
 }
 
@@ -334,7 +337,7 @@ fn parse_multi_byte_length(input: &[u8]) -> Result<(Asn1Length, &[u8]), TlvParse
     Ok((Asn1Length(len), &input[1 + field_len..]))
 }
 
-fn parse_constructed_content(mut input: &[u8]) -> Result<Value, TlvParseError> {
+fn parse_constructed_content(mut input: &[u8]) -> Result<Value<'_>, TlvParseError> {
     let mut objects = Vec::new();
     while !input.is_empty() {
         let (object, remaining_buf) = Object::parse(input)?;

@@ -16,7 +16,7 @@ use super::*;
 use crate::utils::binder_exception;
 use binder::{BinderFeatures, ExceptionCode::ILLEGAL_STATE, Result};
 use googletest::{prelude::*, test as gtest};
-use mockall::{predicate as mp, Sequence};
+use mockall::{Sequence, predicate as mp};
 use packagemanager_aidl::aidl::android::content::pm::IPackageManagerNative::{
     BnPackageManagerNative, MockIPackageManagerNative,
 };

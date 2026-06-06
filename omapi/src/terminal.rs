@@ -23,7 +23,7 @@ mod test;
 use crate::{
     sensitive,
     utils::{
-        binder_exception, service_specific_exception, ServiceSpecificException::*, TraceResultExt,
+        ServiceSpecificException::*, TraceResultExt, binder_exception, service_specific_exception,
     },
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement as HwSe;
@@ -124,12 +124,13 @@ impl Terminal {
 
     /// Reset the SE.
     pub fn reset(&self) -> bool {
-        if let Err(e) = self.se_hal.reset() {
-            error!("Got error {e} resetting SE {}.", self.name);
-            // The Java implementation doesn't propagate the error, so we don't either.
-            false
-        } else {
-            true
+        match self.se_hal.reset() {
+            Err(e) => {
+                error!("Got error {e} resetting SE {}.", self.name);
+                // The Java implementation doesn't propagate the error, so we don't either.
+                false
+            }
+            _ => true,
         }
     }
 
@@ -198,6 +199,23 @@ impl Terminal {
         let channel_id = ChannelId(response.channelNumber);
         self.channels.insert(channel_id, SelectResponse(response.selectResponse));
         Ok(Some(channel_id))
+    }
+
+    /// Select the next applet with the same AID on the specified channel.
+    pub fn select_next(&mut self, channel_id: ChannelId, aid: &[u8]) -> Result<bool> {
+        trace!("select_next() on channel {} for AID {}", channel_id, hex::encode(aid));
+
+        let mut apdu = vec![0x00, 0xA4, 0x04, 0x02, aid.len() as u8];
+        apdu.extend_from_slice(aid);
+
+        let response = self.transmit(channel_id, &apdu, true)?;
+
+        if response.successful() {
+            self.channels.insert(channel_id, SelectResponse(response.non_zeroizing_vec()));
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Get the response returned by the SELECT command sent when the specified channel was
@@ -312,10 +330,15 @@ impl Terminal {
         if send_select.0 && id.is_basic() {
             let apdu = Apdu::create_select_default_on_basic();
 
-            if let Err(e) = self.transmit_and_get_response(apdu) {
-                error!("Error trying to select default applet on basic channel during close: {e}");
-            } else {
-                self.is_default_app_selected_on_basic_channel = true;
+            match self.transmit_and_get_response(apdu) {
+                Err(e) => {
+                    error!(
+                        "Error trying to select default applet on basic channel during close: {e}"
+                    );
+                }
+                _ => {
+                    self.is_default_app_selected_on_basic_channel = true;
+                }
             }
         }
 
@@ -348,6 +371,26 @@ impl Terminal {
                 "Secure Element is not connected",
             );
         };
+        Ok(())
+    }
+
+    /// Dump the state of the terminal.
+    pub fn dump(&self, writer: &mut dyn std::io::Write) -> std::io::Result<()> {
+        writeln!(writer, "mIsConnected: {}", self.is_connected)?;
+        writeln!(writer)?;
+        writeln!(writer, "List of open channels:")?;
+        let mut sorted_channels: Vec<&ChannelId> = self.channels.keys().collect();
+        sorted_channels.sort();
+        for id in sorted_channels {
+            if let Some(response) = self.channels.get(id) {
+                writeln!(writer, "channel {}: ", id.0)?;
+                writeln!(writer, "aid selected: true")?;
+                writeln!(writer, "basic channel: {}", id.is_basic())?;
+                writeln!(writer, "select response: {}", hex::encode(&response.0))?;
+                writeln!(writer)?;
+            }
+        }
+        writeln!(writer)?;
         Ok(())
     }
 }

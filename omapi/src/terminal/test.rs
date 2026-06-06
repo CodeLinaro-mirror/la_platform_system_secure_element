@@ -5,10 +5,10 @@ use android_hardware_secure_element::aidl::android::hardware::secure_element::{
     LogicalChannelResponse::LogicalChannelResponse,
 };
 use binder::{BinderFeatures, ExceptionCode};
+use googletest::Result;
 use googletest::prelude::*;
 use googletest::test as gtest;
-use googletest::Result;
-use mockall::{predicate as mp, Sequence};
+use mockall::{Sequence, predicate as mp};
 
 fn init() {
     crate::test_utils::init(module_path!());
@@ -228,6 +228,33 @@ fn transmit_apdu() -> Result<()> {
     let channel_id = terminal.open_logical_channel(&[], 0x00)?.unwrap();
     let response = terminal.transmit(channel_id, &[0x00, 0x00, 0x00, 0x00], false)?;
     assert_that!(response, eq(&ApduResponse(vec![0x90, 00])));
+
+    Ok(())
+}
+
+#[gtest]
+fn select_next() -> Result<()> {
+    init();
+
+    let aid = vec![0xA0, 0x00];
+    let expected_apdu = vec![0x01, 0xA4, 0x04, 0x02, 0x02, 0xA0, 0x00];
+
+    let se_binder = build_mock_se(|mock_se| {
+        mock_se.expect_openLogicalChannel().times(1).returning(|_, _| {
+            Ok(LogicalChannelResponse {
+                channelNumber: 1,
+                selectResponse: "ats".as_bytes().to_vec(),
+            })
+        });
+        mock_se.expect_transmit().with(mp::eq(expected_apdu)).returning(|_| Ok(vec![0x90, 0x00]));
+    });
+
+    let mut terminal = Terminal::new("se_name", se_binder)?;
+    terminal.set_connected(true);
+
+    let channel_id = terminal.open_logical_channel(&[], 0x00)?.unwrap();
+    let success = terminal.select_next(channel_id, &aid)?;
+    assert!(success);
 
     Ok(())
 }
@@ -570,7 +597,10 @@ fn expect_default_select(mock_se: &mut MockISecureElement) {
     mock_se.expect_transmit().with(mp::eq(SELECT_DEFAULT_APDU)).returning(|_| Ok(vec![0x90, 0x00]));
 }
 
-fn binder_status(code: ExceptionCode, description: &str) -> impl Fn(&'_ binder::Status) -> bool {
+fn binder_status(
+    code: ExceptionCode,
+    description: &str,
+) -> impl Fn(&'_ binder::Status) -> bool + use<> {
     let description = description.to_owned();
     move |s: &binder::Status| {
         s.exception_code() == code && s.get_description().contains(&description)
