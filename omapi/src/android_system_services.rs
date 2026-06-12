@@ -282,19 +282,38 @@ fn convert_native_package_info(info: PackageInfoNative) -> PackageInfo {
 }
 
 fn read_uuid_mappings() -> Result<Vec<UuidMapping>> {
-    let product_sku = system_properties::read(PROP_PRODUCT_HARDWARE_SKU)
-        .unwrap_or(None)
-        .unwrap_or("config".to_owned());
-    let config_file_name =
-        format!("{UUID_MAPPING_CONFIG_PREFIX}{product_sku}{UUID_MAPPING_CONFIG_SUFFIX}");
+    let product_sku = system_properties::read(PROP_PRODUCT_HARDWARE_SKU).unwrap_or(None);
+
+    let mut result = Vec::new();
+    if let Some(ref sku) = product_sku {
+        if !sku.is_empty() {
+            result = load_mappings_from_sku(sku)?;
+        }
+    }
+
+    if result.is_empty() {
+        result = load_mappings_from_sku("config")?;
+    }
+
+    Ok(result)
+}
+
+fn load_mappings_from_sku(sku: &str) -> Result<Vec<UuidMapping>> {
+    let config_file_name = format!("{UUID_MAPPING_CONFIG_PREFIX}{sku}{UUID_MAPPING_CONFIG_SUFFIX}");
 
     let mut result = Vec::new();
     for entry in config_files(&config_file_name) {
         let Some((path, file)) = entry? else { continue };
         info!("Parsing UUID mapping file: {path}");
         match parse_uuid_mappings(file) {
-            Ok(mappings) => result.extend(mappings),
-            Err(e) => error!("Error parsing UUID mapping file {path}: {e}"),
+            Ok(mappings) => {
+                result.extend(mappings);
+                break;
+            }
+            Err(e) => {
+                error!("Error parsing UUID mapping file {path}: {e}");
+                break;
+            }
         }
     }
     Ok(result)

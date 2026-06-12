@@ -105,7 +105,10 @@ rust_binary {
         "libomapi",
         "librustutils",
     ],
-    required: ["omapi.rc"] + select(release_flag("RELEASE_NATIVE_OMAPI"), {
+    required: [
+        "omapi.rc",
+        "hal_uuid_map_config_default",
+    ] + select(release_flag("RELEASE_NATIVE_OMAPI"), {
         true: [
             "SecureElement",
         ],
@@ -116,4 +119,10 @@ rust_binary {
 vintf_fragment {
     name: "omapi.xml",
     src: "omapi.xml",
+}
+
+prebuilt_etc {
+    name: "hal_uuid_map_config_default",
+    src: "hal_uuid_map_config.xml",
+    filename: "hal_uuid_map_config.xml",
 }
