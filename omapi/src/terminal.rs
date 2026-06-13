@@ -117,6 +117,11 @@ impl Terminal {
         &self.name
     }
 
+    /// Returns true if the SE HAL is connected to the SE.
+    pub(crate) fn is_connected(&self) -> bool {
+        self.is_connected
+    }
+
     /// Returns true iff the SE is present in the terminal (i.e. the SIM is inserted).
     pub fn is_secure_element_present(&self) -> Result<bool> {
         self.se_hal.isCardPresent()

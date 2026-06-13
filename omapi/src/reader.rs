@@ -502,7 +502,9 @@ impl Reader {
             }
         }
         writeln!(writer)?;
-        self.access_enforcer.dump(writer)?;
+        if self.terminal.is_connected() {
+            self.access_enforcer.dump(writer)?;
+        }
         Ok(())
     }
 }
