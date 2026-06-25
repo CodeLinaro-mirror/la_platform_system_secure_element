@@ -38,6 +38,7 @@ pub struct AidlChannel {
     id: ClientChannelId,
     policy: AccessPolicy,
     _death_recipient: DeathRecipient,
+    calling_pid: i32,
 }
 
 impl AidlChannel {
@@ -51,7 +52,9 @@ impl AidlChannel {
         if let Err(e) = listener.as_binder().link_to_death(&mut death_recipient) {
             error!("Error setting up death listener for channel: {e}");
         }
-        let channel = AidlChannel { reader, id, policy, _death_recipient: death_recipient };
+        let calling_pid = ThreadState::get_calling_pid();
+        let channel =
+            AidlChannel { reader, id, policy, _death_recipient: death_recipient, calling_pid };
         BnSecureElementChannel::new_binder(channel, BinderFeatures::default())
     }
 
@@ -62,6 +65,13 @@ impl AidlChannel {
             ThreadState::get_calling_uid(),
             ThreadState::get_calling_pid()
         );
+    }
+
+    fn check_pid(&self) -> Result<()> {
+        if self.calling_pid != ThreadState::get_calling_pid() {
+            return binder_exception(SECURITY, "Wrong Caller PID.");
+        }
+        Ok(())
     }
 }
 
@@ -92,6 +102,7 @@ impl std::fmt::Debug for AidlChannel {
             .field("reader", &self.reader)
             .field("id", &self.id)
             .field("policy", &self.policy)
+            .field("calling_pid", &self.calling_pid)
             .finish()
     }
 }
@@ -123,6 +134,7 @@ impl ISecureElementChannel for AidlChannel {
 
     fn transmit(&self, apdu: &[u8]) -> Result<Vec<u8>> {
         self.trace_caller(&format!("transmit({})", hex::encode(apdu)));
+        self.check_pid()?;
         if self.policy.allow_apdu(&get_apdu_header(apdu)?) {
             let mut reader = self.reader.lock().unwrap();
             let (se_hal, apdu_obj) =
@@ -140,6 +152,7 @@ impl ISecureElementChannel for AidlChannel {
 
     fn selectNext(&self) -> Result<bool> {
         self.trace_caller("selectNext");
+        self.check_pid()?;
         self.reader.lock().unwrap().select_next_on_channel(self.id).trace("selectNext")
     }
 }
