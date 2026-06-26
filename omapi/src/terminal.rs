@@ -35,7 +35,7 @@ use binder::{
     Result, Status, Strong,
 };
 use log::{debug, error, trace, warn};
-use std::{collections::HashMap, fmt::Display};
+use std::{collections::HashMap, fmt::Display, sync::Mutex};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Newtype for `bool` that indicates whether the [`Terminal`] should re-select the default applet
@@ -86,7 +86,7 @@ pub struct Terminal {
 
     /// Proxy of the underlying SE HAL instance, the binder service that communicates with the
     /// actual hardware.
-    se_hal: Strong<dyn ISecureElement>,
+    se_hal: Mutex<Strong<dyn ISecureElement>>,
 
     /// `true` if the SE HAL is connected to the SE.  May be false if the SE is a SIM which has been
     /// removed from the device or if the SE HAL is not yet initialized.
@@ -105,7 +105,7 @@ impl Terminal {
     pub fn new(name: &str, se_hal: Strong<dyn ISecureElement>) -> Result<Terminal> {
         Ok(Terminal {
             name: name.to_owned(),
-            se_hal,
+            se_hal: Mutex::new(se_hal),
             is_connected: false,
             is_default_app_selected_on_basic_channel: true,
             channels: HashMap::new(),
@@ -124,12 +124,12 @@ impl Terminal {
 
     /// Returns true iff the SE is present in the terminal (i.e. the SIM is inserted).
     pub fn is_secure_element_present(&self) -> Result<bool> {
-        self.se_hal.isCardPresent()
+        self.se_hal.lock().unwrap().isCardPresent()
     }
 
     /// Reset the SE.
     pub fn reset(&self) -> bool {
-        match self.se_hal.reset() {
+        match self.se_hal.lock().unwrap().reset() {
             Err(e) => {
                 error!("Got error {e} resetting SE {}.", self.name);
                 // The Java implementation doesn't propagate the error, so we don't either.
@@ -145,7 +145,7 @@ impl Terminal {
             return Ok(None);
         }
 
-        let atr = self.se_hal.getAtr()?;
+        let atr = self.se_hal.lock().unwrap().getAtr()?;
         debug!("ATR: [{}]", hex::encode(&atr));
 
         let have_atr = !atr.is_empty();
@@ -167,7 +167,7 @@ impl Terminal {
             return Ok(None);
         }
 
-        let select_response = match self.se_hal.openBasicChannel(aid, p2) {
+        let select_response = match self.se_hal.lock().unwrap().openBasicChannel(aid, p2) {
             Ok(response) => SelectResponse(response),
             Err(status) => return convert_hw_exception(status),
         };
@@ -186,7 +186,7 @@ impl Terminal {
 
         self.check_channel_open_requirements(p2, aid)?;
 
-        let response = match self.se_hal.openLogicalChannel(aid, p2) {
+        let response = match self.se_hal.lock().unwrap().openLogicalChannel(aid, p2) {
             Ok(response) => response,
             Err(status) => return convert_hw_exception(status),
         };
@@ -310,7 +310,7 @@ impl Terminal {
     /// zeroized and the content must not be logged, except with [`trace!`], which is disabled.
     fn send_apdu(&self, apdu: &Apdu) -> Result<ApduResponse> {
         sensitive!("Transmitting: {apdu:?}");
-        ApduResponse::new(self.se_hal.transmit(&apdu.0)?).sensitive("transmit")
+        ApduResponse::new(self.se_hal.lock().unwrap().transmit(&apdu.0)?).sensitive("transmit")
     }
 
     /// Validate connection state and construct an `Apdu` object for transmission.
@@ -331,7 +331,7 @@ impl Terminal {
         }
         let apdu_obj = Apdu::new(apdu, Some(id))?;
         apdu_obj.check_disallowed_iso_commands(priv_caller)?;
-        Ok((self.se_hal.clone(), apdu_obj))
+        Ok((self.se_hal.lock().unwrap().clone(), apdu_obj))
     }
 
     /// Close all open channels on the [`Terminal`]
@@ -368,7 +368,7 @@ impl Terminal {
             }
         }
 
-        if let Err(e) = self.se_hal.closeChannel(id.0) {
+        if let Err(e) = self.se_hal.lock().unwrap().closeChannel(id.0) {
             // Don't return errors caused by closing the basic channel.
             //
             // TODO: Figure out why we don't return them (other than the Java implementation
