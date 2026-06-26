@@ -219,7 +219,12 @@ impl binder::Interface for SecureElementService {
 impl ISecureElementService for SecureElementService {
     fn getReaders(&self) -> Result<Vec<String>> {
         let readers = self.readers.lock().unwrap();
-        Ok(readers.keys().cloned().collect()).trace("getReaders")
+        let active_readers: Vec<String> = readers
+            .iter()
+            .filter(|(_, refs)| refs.reader_arc.lock().unwrap().is_connected())
+            .map(|(name, _)| name.clone())
+            .collect();
+        Ok(active_readers).trace("getReaders")
     }
 
     fn getReader(&self, reader: &str) -> Result<Strong<dyn ISecureElementReader>> {

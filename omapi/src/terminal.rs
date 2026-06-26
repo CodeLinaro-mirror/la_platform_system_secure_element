@@ -313,6 +313,27 @@ impl Terminal {
         ApduResponse::new(self.se_hal.transmit(&apdu.0)?).sensitive("transmit")
     }
 
+    /// Validate connection state and construct an `Apdu` object for transmission.
+    ///
+    /// Checks that the channel is open, the secure element is connected, and the command
+    /// does not violate ISO 7816-4 security restrictions before returning the HAL reference.
+    pub fn prepare_apdu(
+        &self,
+        id: ChannelId,
+        apdu: &[u8],
+        priv_caller: bool,
+    ) -> Result<(Strong<dyn ISecureElement>, Apdu)> {
+        if self.channel_closed(id) {
+            return binder_exception(ILLEGAL_STATE, &format!("Channel {id} is closed"));
+        }
+        if !self.is_connected {
+            return service_specific_exception(IoError, "Secure Element is not connected");
+        }
+        let apdu_obj = Apdu::new(apdu, Some(id))?;
+        apdu_obj.check_disallowed_iso_commands(priv_caller)?;
+        Ok((self.se_hal.clone(), apdu_obj))
+    }
+
     /// Close all open channels on the [`Terminal`]
     pub fn close_channels(&mut self, send_select: SendSelectOnClose) {
         for channel_id in self.channels.drain().map(|(id, _)| id).collect::<Vec<_>>() {
@@ -938,4 +959,37 @@ fn validate_p2(p2: i8) -> Result<()> {
         0x00 | 0x04 | 0x08 | 0x0C => Ok(()),
         other => binder_exception(ILLEGAL_ARGUMENT, &format!("p2 not supported: 0x{other:02x}")),
     }
+}
+
+/// Transmit an APDU packet across Binder without holding internal module locks.
+///
+/// Automatically handles ISO 7816-4 procedure bytes, re-sending the command if `6Cxx`
+/// (incorrect `Le`) is received, and chaining `GET DATA` commands if `61xx` is returned.
+pub fn transmit_unlocked(
+    se_hal: &Strong<dyn ISecureElement>,
+    mut apdu: Apdu,
+) -> Result<ApduResponse> {
+    let mut response = send_apdu_unlocked(se_hal, &apdu)?;
+
+    if response.incorrect_le() {
+        sensitive!("Wrong Le field, re-sending with correct value {:?}", response.sw2());
+        apdu.set_le(response.sw2());
+        return transmit_unlocked(se_hal, apdu).trace("transmit (corrected Le)");
+    }
+
+    while response.get_data_required() {
+        sensitive!("Response chaining requested, getting {:?}", response.sw2());
+        let get_data_apdu = response.create_get_data_command(apdu.cla());
+        response.extend(send_apdu_unlocked(se_hal, &get_data_apdu)?);
+    }
+
+    Ok(response)
+}
+
+/// Perform a raw single-packet transmission across Binder to the HAL.
+///
+/// Wraps the response in an `ApduResponse` that zeroizes sensitive data on drop.
+fn send_apdu_unlocked(se_hal: &Strong<dyn ISecureElement>, apdu: &Apdu) -> Result<ApduResponse> {
+    sensitive!("Transmitting: {apdu:?}");
+    ApduResponse::new(se_hal.transmit(&apdu.0)?).sensitive("transmit")
 }

@@ -119,6 +119,7 @@ fn get_atr() -> Result<()> {
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
     on_state_change(true, "connected")?;
+    wait_for_connection_state(&reader_arc, true);
 
     let session = binder_ref.openSession()?;
     assert!(!session.isClosed()?);
@@ -157,6 +158,7 @@ fn no_channel_until_callback() -> Result<()> {
 
     // Simulate SE callback and availability, now opening the channel will work.
     on_state_change(true, "Hello")?;
+    wait_for_connection_state(&reader_arc, true);
     session.openBasicChannel(None, 0x00, &death_listener)?;
 
     Ok(())
@@ -184,6 +186,7 @@ fn open_basic_channel() -> Result<()> {
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
     on_state_change(true, "Hello")?;
+    wait_for_connection_state(&reader_arc, true);
 
     let session = binder_ref.openSession()?;
     let death_listener = TestListener::new_binder();
@@ -223,6 +226,7 @@ fn reopen_basic_channel() -> Result<()> {
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
     on_state_change(true, "Hello")?;
+    wait_for_connection_state(&reader_arc, true);
 
     let session1 = binder_ref.openSession()?;
     let session2 = binder_ref.openSession()?;
@@ -254,6 +258,7 @@ fn open_logical_channel_before_basic() -> Result<()> {
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
     on_state_change(true, "Hello")?;
+    wait_for_connection_state(&reader_arc, true);
 
     let session = binder_ref.openSession()?;
     let death_listener = TestListener::new_binder();
@@ -282,6 +287,7 @@ fn open_logical_channel() -> Result<()> {
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
     on_state_change(true, "Hello")?;
+    wait_for_connection_state(&reader_arc, true);
 
     let session = binder_ref.openSession()?;
 
@@ -313,6 +319,7 @@ fn close_session_channels() -> Result<()> {
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
     on_state_change(true, "Hello")?;
+    wait_for_connection_state(&reader_arc, true);
 
     let session = binder_ref.openSession()?;
 
@@ -365,6 +372,7 @@ fn io_error() -> Result<()> {
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
     on_state_change(true, "Hello")?;
+    wait_for_connection_state(&reader_arc, true);
 
     // Open multiple sessions, so we can verify that all of them get closed, not just the one that
     // triggers the IOERROR.
@@ -494,4 +502,14 @@ fn expect_close_channel(mock: &mut MockISecureElement, seq: &mut Sequence, chann
         .times(1)
         .in_sequence(seq)
         .returning(|_| Ok(()));
+}
+
+fn wait_for_connection_state(reader_arc: &Arc<std::sync::Mutex<Reader>>, expected: bool) {
+    for _ in 0..500 {
+        if reader_arc.lock().unwrap().is_connected() == expected {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("Timeout waiting for reader connection state to be {expected}");
 }

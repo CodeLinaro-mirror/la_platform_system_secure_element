@@ -19,11 +19,12 @@ use crate::{
     access_enforcer::{AccessEnforcer, is_isd_r},
     ara::{ApduAccessRule, ApduHeader, DeviceAppId},
     system_services::{SystemServices, WaitForReader},
-    terminal::{ApduResponse, ChannelId, SendSelectOnClose, Terminal},
+    terminal::{Apdu, ApduResponse, ChannelId, SendSelectOnClose, Terminal},
     utils::{binder_exception, service_specific_exception,
         ServiceSpecificException::{IoError, SecureElementNotPresent},
      },
 };
+use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement::ISecureElement;
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElementCallback::{
     BnSecureElementCallback, ISecureElementCallback,
 };
@@ -154,6 +155,10 @@ impl Reader {
         self.access_enforcer.is_nfc_event_allowed(aid, &client_ids)
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.terminal.is_connected()
+    }
+
     pub fn is_secure_element_present(&self) -> Result<bool> {
         self.terminal.is_secure_element_present()
     }
@@ -208,21 +213,31 @@ impl Reader {
             .and_then(|channel_id| self.terminal.select_response(*channel_id))
     }
 
-    /// Transmit the specified `apdu` on the specified channel.  If `privileged_caller` is true,
-    /// privileged APDUs will be allowed.
-    pub fn transmit_on_channel(
+    /// Validate channel access and prepare the APDU packet for transmission.
+    ///
+    /// Returns the underlying HAL binder interface and secure `Apdu` object so the caller
+    /// can perform the IPC transmission across Binder without holding the `Reader` lock.
+    pub fn prepare_transmit(
         &mut self,
         client_channel_id: ClientChannelId,
         apdu: &[u8],
         privileged_caller: bool,
-    ) -> Result<ApduResponse> {
+    ) -> Result<(Strong<dyn ISecureElement>, Apdu)> {
         let channel_id = self.client_channel_id_map.get(&client_channel_id);
         let Some(channel_id) = channel_id else {
             return binder_exception(ILLEGAL_STATE, &format!("{client_channel_id:?} is closed."));
         };
-        self.terminal
-            .transmit(*channel_id, apdu, privileged_caller)
-            .inspect_err(|e| self.close_on_ioerror(e))
+        let (se_hal, apdu_obj) =
+            self.terminal.prepare_apdu(*channel_id, apdu, privileged_caller)?;
+        Ok((se_hal, apdu_obj))
+    }
+
+    /// Process the response returned from an unlocked APDU transmission.
+    ///
+    /// If the transmission resulted in an I/O error, the channel is automatically cleaned up
+    /// and closed in internal memory state before returning the error to the caller.
+    pub fn post_transmit(&mut self, res: Result<ApduResponse>) -> Result<ApduResponse> {
+        res.inspect_err(|e| self.close_on_ioerror(e))
     }
 
     /// Select the next applet with the same AID on the specified channel.

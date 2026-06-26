@@ -124,13 +124,15 @@ impl ISecureElementChannel for AidlChannel {
     fn transmit(&self, apdu: &[u8]) -> Result<Vec<u8>> {
         self.trace_caller(&format!("transmit({})", hex::encode(apdu)));
         if self.policy.allow_apdu(&get_apdu_header(apdu)?) {
-            self.reader
-                .lock()
-                .unwrap()
-                .transmit_on_channel(self.id, apdu, self.policy.privileged_caller())
-                // The copied response vector should zeroized by the binder infrastructure
-                .map(|response| response.non_zeroizing_vec())
-                .trace("transmit")
+            let mut reader = self.reader.lock().unwrap();
+            let (se_hal, apdu_obj) =
+                reader.prepare_transmit(self.id, apdu, self.policy.privileged_caller())?;
+            drop(reader);
+
+            let res = crate::terminal::transmit_unlocked(&se_hal, apdu_obj);
+
+            let mut reader = self.reader.lock().unwrap();
+            reader.post_transmit(res).map(|response| response.non_zeroizing_vec()).trace("transmit")
         } else {
             binder_exception(SECURITY, "APDU blocked by ARA policy")
         }

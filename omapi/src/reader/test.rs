@@ -51,7 +51,8 @@ fn create_reader() -> Result<()> {
         /* is_caller_privileged_result */ Ok(false),
         |_mock| {},
     );
-    let _reader = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
 
     Ok(())
 }
@@ -71,6 +72,7 @@ fn open_and_close_sessions() -> Result<()> {
         |_mock| {},
     );
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session1 = reader.open_session()?;
     let session2 = reader.open_session()?;
@@ -118,6 +120,7 @@ fn check_is_secure_element_present(present: bool) -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let reader = reader_arc.lock().unwrap();
 
     assert_that!(reader.is_secure_element_present()?, eq(present));
@@ -148,6 +151,7 @@ fn close_on_ara_io_error() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session1 = reader.open_session()?;
     let session2 = reader.open_session()?;
@@ -186,6 +190,7 @@ fn close_on_open_session_io_error() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session1 = reader.open_session()?;
     let session2 = reader.open_session()?;
@@ -228,6 +233,7 @@ fn close_on_transmit_io_error() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session1 = reader.open_session()?;
     let session2 = reader.open_session()?;
@@ -239,9 +245,10 @@ fn close_on_transmit_io_error() -> Result<()> {
     };
 
     let privileged_caller = false;
-    let err = reader
-        .transmit_on_channel(client_channel_id, &[0x00, 0x00, 0x00, 0x00], privileged_caller)
-        .unwrap_err();
+    let (se_hal, apdu) =
+        reader.prepare_transmit(client_channel_id, &[0x00, 0x00, 0x00, 0x00], privileged_caller)?;
+    let res = crate::terminal::transmit_unlocked(&se_hal, apdu);
+    let err = reader.post_transmit(res).unwrap_err();
     assert_that!(err.exception_code(), eq(ExceptionCode::SERVICE_SPECIFIC));
     assert_that!(err.service_specific_error(), eq(ServiceSpecificException::IoError as i32));
 
@@ -268,6 +275,7 @@ fn reset_privileged_caller() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("ESE0", WaitForReader(true), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let reader = reader_arc.lock().unwrap();
 
     assert_that!(reader.reset(), ok(eq(&true)));
@@ -292,6 +300,7 @@ fn reset_non_privileged_caller() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("ESE0", WaitForReader(true), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let reader = reader_arc.lock().unwrap();
 
     let result = reader.reset();
@@ -325,6 +334,7 @@ fn privileged_caller_can_access_any_applet() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("ESE0", WaitForReader(true), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session = reader.open_session()?;
 
@@ -379,6 +389,7 @@ fn check_missing_ara_applet(
         },
     );
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session = reader.open_session()?;
 
@@ -409,6 +420,7 @@ fn use_closed_channel_fails() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session = reader.open_session()?;
 
@@ -422,7 +434,7 @@ fn use_closed_channel_fails() -> Result<()> {
 
     let privileged_caller = false;
     let err = reader
-        .transmit_on_channel(client_channel_id, &[0x00, 0x00, 0x00, 0x00], privileged_caller)
+        .prepare_transmit(client_channel_id, &[0x00, 0x00, 0x00, 0x00], privileged_caller)
         .unwrap_err();
     assert_that!(err.exception_code(), eq(ExceptionCode::ILLEGAL_STATE));
 
@@ -457,6 +469,7 @@ fn channel_id_reuse_is_safe() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session1 = reader.open_session()?;
 
@@ -484,7 +497,7 @@ fn channel_id_reuse_is_safe() -> Result<()> {
     // Client A trying to use its old, closed channel ID should fail
     let privileged_caller = false;
     let err = reader
-        .transmit_on_channel(channel_id_a, &[0x00, 0x00, 0x00, 0x00], privileged_caller)
+        .prepare_transmit(channel_id_a, &[0x00, 0x00, 0x00, 0x00], privileged_caller)
         .unwrap_err();
     assert_that!(err.exception_code(), eq(ExceptionCode::ILLEGAL_STATE));
 
@@ -519,6 +532,7 @@ fn closing_session_closes_channels() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session = reader.open_session()?;
 
@@ -563,6 +577,7 @@ fn test_uicc_basic_channel_restriction_denied() -> Result<()> {
 
     // We name the reader starting with "SIM" to trigger the UICC restriction.
     let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session = reader.open_session()?;
 
@@ -597,6 +612,7 @@ fn test_uicc_logical_channel_null_aid_denied() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session = reader.open_session()?;
 
@@ -631,6 +647,7 @@ fn test_uicc_basic_channel_privileged_bypass() -> Result<()> {
     );
 
     let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
     let session = reader.open_session()?;
 
@@ -759,4 +776,14 @@ fn mock_system_services(
     expectations(&mut mock_services);
 
     Arc::new(mock_services)
+}
+
+fn wait_for_connection_state(reader_arc: &Arc<std::sync::Mutex<Reader>>, expected: bool) {
+    for _ in 0..500 {
+        if reader_arc.lock().unwrap().is_connected() == expected {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    panic!("Timeout waiting for reader connection state to be {expected}");
 }
