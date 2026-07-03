@@ -16,6 +16,91 @@
 //! sub-components which have their own tests.  Integration testing is provided at a higher level.
 
 use super::*;
+use crate::{terminal::ApduResponse, utils::service_specific_exception};
+fn test_open_session(reader: &mut Reader) -> binder::Result<SessionId> {
+    if !reader.se_hal().isCardPresent()? {
+        return crate::utils::service_specific_exception(
+            crate::utils::ServiceSpecificException::SecureElementNotPresent,
+            "Secure Element is not present.",
+        );
+    }
+    reader.open_session_unlocked()
+}
+
+fn test_close_on_ioerror(reader: &mut Reader, err: &Status) {
+    if reader.is_ioerror(err) {
+        reader.close_sessions(SendSelectOnClose(false));
+    }
+}
+
+fn test_post_transmit(
+    reader: &mut Reader,
+    res: binder::Result<ApduResponse>,
+) -> binder::Result<ApduResponse> {
+    res.inspect_err(|e| test_close_on_ioerror(reader, e))
+}
+
+fn test_open_basic_channel(
+    reader: &mut Reader,
+    session_id: SessionId,
+    aid: &[u8],
+    p2: i8,
+) -> binder::Result<(Option<ClientChannelId>, AccessPolicy)> {
+    let (policy, se_hal) =
+        reader.prepare_open_basic(aid, p2).inspect_err(|e| test_close_on_ioerror(reader, e))?;
+    if policy == AccessPolicy::AccessDenied {
+        return Ok((None, policy));
+    }
+    let Some(se_hal) = se_hal else {
+        return Ok((None, policy));
+    };
+    let res = Reader::execute_open_basic(&se_hal, aid, p2)
+        .inspect_err(|e| test_close_on_ioerror(reader, e))?;
+    let client_id = match res {
+        Some(resp) => Some(reader.register_basic_channel_opened(session_id, aid, resp)?),
+        None => None,
+    };
+    Ok((client_id, policy))
+}
+
+fn test_open_logical_channel(
+    reader: &mut Reader,
+    session_id: SessionId,
+    aid: &[u8],
+    p2: i8,
+) -> binder::Result<(Option<ClientChannelId>, AccessPolicy)> {
+    let (policy, se_hal) =
+        reader.prepare_open_logical(aid, p2).inspect_err(|e| test_close_on_ioerror(reader, e))?;
+    if policy == AccessPolicy::AccessDenied {
+        return Ok((None, policy));
+    }
+    let res = Reader::execute_open_logical(&se_hal, aid, p2)
+        .inspect_err(|e| test_close_on_ioerror(reader, e))?;
+    let client_id = match res {
+        Some(resp) => Some(reader.register_logical_channel_opened(session_id, aid, resp)?),
+        None => None,
+    };
+    Ok((client_id, policy))
+}
+
+fn test_close_session(reader: &mut Reader, id: SessionId, send_select: SendSelectOnClose) {
+    let (channel_ids, se_hal, is_connected) = reader.prepare_close_session(id);
+    if is_connected {
+        for cid in channel_ids.into_iter().rev() {
+            crate::terminal::Terminal::execute_close_channel(&se_hal, cid, send_select.0);
+        }
+    }
+}
+
+fn test_reset(reader: &mut Reader) -> binder::Result<bool> {
+    let se_hal = reader.prepare_reset().inspect_err(|e| test_close_on_ioerror(reader, e))?;
+    Ok(se_hal.reset().is_ok())
+}
+
+fn test_is_secure_element_present(reader: &Reader) -> binder::Result<bool> {
+    reader.se_hal().isCardPresent().map_err(Into::into)
+}
+
 use crate::{
     access_enforcer::{ARA_M_AID, GET_ALL_APDU, GET_REFRESH_TAG_APDU},
     ara::{Rule, tlv},
@@ -74,16 +159,16 @@ fn open_and_close_sessions() -> Result<()> {
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session1 = reader.open_session()?;
-    let session2 = reader.open_session()?;
-    let session3 = reader.open_session()?;
+    let session1 = test_open_session(&mut reader)?;
+    let session2 = test_open_session(&mut reader)?;
+    let session3 = test_open_session(&mut reader)?;
 
     assert_that!(reader.is_session_closed(session1), eq(false));
     assert_that!(reader.is_session_closed(session2), eq(false));
     assert_that!(reader.is_session_closed(session3), eq(false));
     assert_that!(reader.is_session_closed(session1), eq(false));
 
-    reader.close_session(session1, SendSelectOnClose(true));
+    test_close_session(&mut reader, session1, SendSelectOnClose(true));
 
     assert_that!(reader.is_session_closed(session1), eq(true));
     assert_that!(reader.is_session_closed(session2), eq(false));
@@ -123,7 +208,7 @@ fn check_is_secure_element_present(present: bool) -> Result<()> {
     wait_for_connection_state(&reader_arc, true);
     let reader = reader_arc.lock().unwrap();
 
-    assert_that!(reader.is_secure_element_present()?, eq(present));
+    assert_that!(test_is_secure_element_present(&reader)?, eq(present));
 
     Ok(())
 }
@@ -153,10 +238,10 @@ fn close_on_ara_io_error() -> Result<()> {
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session1 = reader.open_session()?;
-    let session2 = reader.open_session()?;
+    let session1 = test_open_session(&mut reader)?;
+    let session2 = test_open_session(&mut reader)?;
 
-    let err = reader.open_logical_channel(session1, DEFAULT_AID, TEST_P2).unwrap_err();
+    let err = test_open_logical_channel(&mut reader, session1, DEFAULT_AID, TEST_P2).unwrap_err();
     assert_that!(err.exception_code(), eq(ExceptionCode::SERVICE_SPECIFIC));
     assert_that!(err.service_specific_error(), eq(ServiceSpecificException::IoError as i32));
 
@@ -192,10 +277,10 @@ fn close_on_open_session_io_error() -> Result<()> {
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session1 = reader.open_session()?;
-    let session2 = reader.open_session()?;
+    let session1 = test_open_session(&mut reader)?;
+    let session2 = test_open_session(&mut reader)?;
 
-    let err = reader.open_logical_channel(session1, DEFAULT_AID, TEST_P2).unwrap_err();
+    let err = test_open_logical_channel(&mut reader, session1, DEFAULT_AID, TEST_P2).unwrap_err();
     assert_that!(err.exception_code(), eq(ExceptionCode::SERVICE_SPECIFIC));
     assert_that!(err.service_specific_error(), eq(ServiceSpecificException::IoError as i32));
 
@@ -235,20 +320,21 @@ fn close_on_transmit_io_error() -> Result<()> {
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session1 = reader.open_session()?;
-    let session2 = reader.open_session()?;
+    let session1 = test_open_session(&mut reader)?;
+    let session2 = test_open_session(&mut reader)?;
 
     let (Some(client_channel_id), _policy) =
-        reader.open_logical_channel(session1, DEFAULT_AID, TEST_P2)?
+        test_open_logical_channel(&mut reader, session1, DEFAULT_AID, TEST_P2)?
     else {
         panic!("Should get a channel ID")
     };
 
     let privileged_caller = false;
-    let (se_hal, apdu) =
-        reader.prepare_transmit(client_channel_id, &[0x00, 0x00, 0x00, 0x00], privileged_caller)?;
-    let res = crate::terminal::transmit_unlocked(&se_hal, apdu);
-    let err = reader.post_transmit(res).unwrap_err();
+    let (se_hal, apdu) = reader
+        .prepare_transmit(client_channel_id, &[0x00, 0x00, 0x00, 0x00], privileged_caller)
+        .inspect_err(|e| test_close_on_ioerror(&mut reader, e))?;
+    let res = crate::terminal::execute_transmit(&se_hal, apdu);
+    let err = test_post_transmit(&mut reader, res).unwrap_err();
     assert_that!(err.exception_code(), eq(ExceptionCode::SERVICE_SPECIFIC));
     assert_that!(err.service_specific_error(), eq(ServiceSpecificException::IoError as i32));
 
@@ -276,9 +362,9 @@ fn reset_privileged_caller() -> Result<()> {
 
     let reader_arc = Reader::new_arc("ESE0", WaitForReader(true), system_services)?;
     wait_for_connection_state(&reader_arc, true);
-    let reader = reader_arc.lock().unwrap();
+    let mut reader = reader_arc.lock().unwrap();
 
-    assert_that!(reader.reset(), ok(eq(&true)));
+    assert_that!(test_reset(&mut reader), ok(eq(&true)));
 
     Ok(())
 }
@@ -301,9 +387,9 @@ fn reset_non_privileged_caller() -> Result<()> {
 
     let reader_arc = Reader::new_arc("ESE0", WaitForReader(true), system_services)?;
     wait_for_connection_state(&reader_arc, true);
-    let reader = reader_arc.lock().unwrap();
+    let mut reader = reader_arc.lock().unwrap();
 
-    let result = reader.reset();
+    let result = test_reset(&mut reader);
     assert_that!(result, err(anything()));
     assert_eq!(result.unwrap_err().exception_code(), ExceptionCode::SECURITY);
 
@@ -336,11 +422,12 @@ fn privileged_caller_can_access_any_applet() -> Result<()> {
     let reader_arc = Reader::new_arc("ESE0", WaitForReader(true), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session = reader.open_session()?;
+    let session = test_open_session(&mut reader)?;
 
     // Try to open a logical channel to a test AID.
     let test_aid = &[0xA0, 0x00, 0x00, 0x00, 0x62, 0x03, 0x01, 0x0C, 0x01, 0x01];
-    let (client_channel_id_opt, _policy) = reader.open_logical_channel(session, test_aid, 0x00)?;
+    let (client_channel_id_opt, _policy) =
+        test_open_logical_channel(&mut reader, session, test_aid, 0x00)?;
     assert!(
         client_channel_id_opt.is_some(),
         "Privileged caller should be able to open channel even if rules disallow"
@@ -391,9 +478,9 @@ fn check_missing_ara_applet(
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session = reader.open_session()?;
+    let session = test_open_session(&mut reader)?;
 
-    reader.open_logical_channel(session, DEFAULT_AID, TEST_P2)
+    test_open_logical_channel(&mut reader, session, DEFAULT_AID, TEST_P2)
 }
 
 #[gtest]
@@ -422,10 +509,10 @@ fn use_closed_channel_fails() -> Result<()> {
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session = reader.open_session()?;
+    let session = test_open_session(&mut reader)?;
 
     let (Some(client_channel_id), _policy) =
-        reader.open_logical_channel(session, DEFAULT_AID, TEST_P2)?
+        test_open_logical_channel(&mut reader, session, DEFAULT_AID, TEST_P2)?
     else {
         panic!("Should get a channel ID")
     };
@@ -471,11 +558,11 @@ fn channel_id_reuse_is_safe() -> Result<()> {
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session1 = reader.open_session()?;
+    let session1 = test_open_session(&mut reader)?;
 
     // Client A opens a channel
     let (Some(channel_id_a), _policy) =
-        reader.open_logical_channel(session1, DEFAULT_AID, TEST_P2)?
+        test_open_logical_channel(&mut reader, session1, DEFAULT_AID, TEST_P2)?
     else {
         panic!("Should get a channel ID")
     };
@@ -484,9 +571,9 @@ fn channel_id_reuse_is_safe() -> Result<()> {
     reader.close_channel(channel_id_a, SendSelectOnClose(true))?;
 
     // Client B opens a channel, underlying channel ID is reused
-    let session2 = reader.open_session()?;
+    let session2 = test_open_session(&mut reader)?;
     let (Some(channel_id_b), _policy) =
-        reader.open_logical_channel(session2, DEFAULT_AID, TEST_P2)?
+        test_open_logical_channel(&mut reader, session2, DEFAULT_AID, TEST_P2)?
     else {
         panic!("Should get a channel ID")
     };
@@ -534,19 +621,23 @@ fn closing_session_closes_channels() -> Result<()> {
     let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session = reader.open_session()?;
+    let session = test_open_session(&mut reader)?;
 
-    let (Some(channel1), _) = reader.open_logical_channel(session, DEFAULT_AID, TEST_P2)? else {
+    let (Some(channel1), _) =
+        test_open_logical_channel(&mut reader, session, DEFAULT_AID, TEST_P2)?
+    else {
         panic!("Should get a channel ID")
     };
-    let (Some(channel2), _) = reader.open_logical_channel(session, DEFAULT_AID, TEST_P2)? else {
+    let (Some(channel2), _) =
+        test_open_logical_channel(&mut reader, session, DEFAULT_AID, TEST_P2)?
+    else {
         panic!("Should get a channel ID")
     };
 
     assert!(!reader.is_channel_closed(channel1));
     assert!(!reader.is_channel_closed(channel2));
 
-    reader.close_session(session, SendSelectOnClose(true));
+    test_close_session(&mut reader, session, SendSelectOnClose(true));
 
     assert!(reader.is_channel_closed(channel1));
     assert!(reader.is_channel_closed(channel2));
@@ -579,10 +670,10 @@ fn test_uicc_basic_channel_restriction_denied() -> Result<()> {
     let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session = reader.open_session()?;
+    let session = test_open_session(&mut reader)?;
 
     // Non-carrier-privileged client tries to open basic channel on UICC.
-    let (channel_opt, policy) = reader.open_basic_channel(session, &[], 0x00)?;
+    let (channel_opt, policy) = test_open_basic_channel(&mut reader, session, &[], 0x00)?;
 
     // It must return None (short-circuit) and policy AccessDenied!
     assert!(channel_opt.is_none());
@@ -614,10 +705,10 @@ fn test_uicc_logical_channel_null_aid_denied() -> Result<()> {
     let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session = reader.open_session()?;
+    let session = test_open_session(&mut reader)?;
 
     // Logical channel, empty AID on UICC.
-    let (channel_opt, policy) = reader.open_logical_channel(session, &[], 0x00)?;
+    let (channel_opt, policy) = test_open_logical_channel(&mut reader, session, &[], 0x00)?;
 
     assert!(channel_opt.is_none());
     assert_eq!(policy, AccessPolicy::AccessDenied);
@@ -649,9 +740,9 @@ fn test_uicc_basic_channel_privileged_bypass() -> Result<()> {
     let reader_arc = Reader::new_arc("SIM0", WaitForReader(true), system_services)?;
     wait_for_connection_state(&reader_arc, true);
     let mut reader = reader_arc.lock().unwrap();
-    let session = reader.open_session()?;
+    let session = test_open_session(&mut reader)?;
 
-    let (channel_opt, policy) = reader.open_basic_channel(session, &[], 0x00)?;
+    let (channel_opt, policy) = test_open_basic_channel(&mut reader, session, &[], 0x00)?;
 
     assert!(channel_opt.is_some());
     assert_eq!(policy, AccessPolicy::PrivilegedCaller);

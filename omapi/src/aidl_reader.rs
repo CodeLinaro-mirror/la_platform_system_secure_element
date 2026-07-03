@@ -22,7 +22,10 @@
 //! [`Arc<Mutex<Reader>`] they hold.
 
 use crate::{
-    aidl_session::AidlSession, reader::Reader, terminal::SendSelectOnClose, utils::TraceResultExt,
+    aidl_session::AidlSession,
+    reader::Reader,
+    utils::TraceResultExt,
+    utils::{ServiceSpecificException::SecureElementNotPresent, service_specific_exception},
 };
 use android_se_omapi::aidl::android::se::omapi::{
     ISecureElementReader::{BnSecureElementReader, ISecureElementReader},
@@ -30,7 +33,7 @@ use android_se_omapi::aidl::android::se::omapi::{
 };
 use binder::{BinderFeatures, Result, Strong, ThreadState};
 use log::trace;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 pub struct AidlReader {
@@ -40,10 +43,6 @@ pub struct AidlReader {
 impl AidlReader {
     pub fn new_native_binder(reader: Arc<Mutex<Reader>>) -> Strong<dyn ISecureElementReader> {
         BnSecureElementReader::new_binder(AidlReader { reader }, BinderFeatures::default())
-    }
-
-    fn reader(&self) -> MutexGuard<'_, Reader> {
-        self.reader.lock().unwrap()
     }
 
     fn trace_caller(&self, method: &str) {
@@ -61,23 +60,59 @@ impl binder::Interface for AidlReader {}
 impl ISecureElementReader for AidlReader {
     fn isSecureElementPresent(&self) -> Result<bool> {
         self.trace_caller("isSecureElementPresent");
-        self.reader().is_secure_element_present().trace("isSecureElementPresent")
+        let se_hal = {
+            let guard = self.reader.lock().unwrap();
+            guard.se_hal()
+        };
+        se_hal.isCardPresent().trace("isSecureElementPresent")
     }
 
     fn openSession(&self) -> Result<Strong<dyn ISecureElementSession>> {
         self.trace_caller("openSession");
-        let session_id = self.reader().open_session()?;
+        let se_hal = {
+            let guard = self.reader.lock().unwrap();
+            guard.se_hal()
+        };
+        if !se_hal.isCardPresent()? {
+            return service_specific_exception(
+                SecureElementNotPresent,
+                "Secure Element is not present.",
+            );
+        }
+        let session_id = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.open_session_unlocked()?
+        };
         Ok(AidlSession::new_native_binder(self.reader.clone(), session_id))
     }
 
     fn closeSessions(&self) -> Result<()> {
         self.trace_caller("closeSessions");
-        self.reader().close_sessions(SendSelectOnClose(true));
+        let (channel_ids, se_hal, is_connected) = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.prepare_close_sessions()
+        };
+        if is_connected {
+            for id in channel_ids.into_iter().rev() {
+                crate::terminal::Terminal::execute_close_channel(&se_hal, id, true);
+            }
+        }
         Ok(())
     }
 
     fn reset(&self) -> Result<bool> {
         self.trace_caller("reset");
-        self.reader().reset().trace("reset")
+        let se_hal = {
+            let guard = self.reader.lock().unwrap();
+            guard.prepare_reset()?
+        };
+        let res = match se_hal.reset() {
+            Err(e) => {
+                log::error!("Got error {e} resetting SE.");
+                false
+            }
+            _ => true,
+        };
+        Ok(res).trace("reset")
     }
 }

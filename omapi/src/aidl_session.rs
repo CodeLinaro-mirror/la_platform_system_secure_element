@@ -17,8 +17,7 @@
 
 use crate::{
     aidl_channel::AidlChannel,
-    reader::{Reader, SessionId},
-    terminal::SendSelectOnClose,
+    reader::{AccessPolicy, Reader, SessionId},
     utils::TraceResultExt,
 };
 use android_se_omapi::aidl::android::se::omapi::{
@@ -67,18 +66,43 @@ impl binder::Interface for AidlSession {}
 impl ISecureElementSession for AidlSession {
     fn getAtr(&self) -> Result<Option<Vec<u8>>> {
         self.trace_caller("getAtr");
-        self.reader.lock().unwrap().get_atr().trace("getAtr")
+        let (se_hal, is_connected) = {
+            let guard = self.reader.lock().unwrap();
+            (guard.se_hal(), guard.is_connected())
+        };
+        if !is_connected {
+            return Ok(None);
+        }
+        let atr = se_hal.getAtr()?;
+        let have_atr = !atr.is_empty();
+        Ok(have_atr.then_some(atr)).trace("getAtr")
     }
 
     fn close(&self) -> Result<()> {
         self.trace_caller("close");
-        self.reader.lock().unwrap().close_session(self.id, SendSelectOnClose(true));
+        let (channel_ids, se_hal, is_connected) = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.prepare_close_session(self.id)
+        };
+        if is_connected {
+            for id in channel_ids.into_iter().rev() {
+                crate::terminal::Terminal::execute_close_channel(&se_hal, id, true);
+            }
+        }
         Ok(()).trace("close")
     }
 
     fn closeChannels(&self) -> Result<()> {
         self.trace_caller("closeChannels");
-        self.reader.lock().unwrap().close_session_channels(self.id, SendSelectOnClose(true));
+        let (channel_ids, se_hal, is_connected) = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.prepare_close_session_channels(self.id)
+        };
+        if is_connected {
+            for id in channel_ids.into_iter().rev() {
+                crate::terminal::Terminal::execute_close_channel(&se_hal, id, true);
+            }
+        }
         Ok(()).trace("closeChannels")
     }
 
@@ -94,14 +118,43 @@ impl ISecureElementSession for AidlSession {
         listener: &Strong<dyn ISecureElementListener>,
     ) -> Result<Option<Strong<dyn ISecureElementChannel>>> {
         self.trace_caller("openBasicChannel");
-        let (channel_id, policy) = self
-            .reader
-            .lock()
-            .unwrap()
-            .open_basic_channel(self.id, aid.unwrap_or_default(), p2)
-            .trace("openBasicChannel")?;
-        Ok(channel_id
-            .map(|id| AidlChannel::new_native_binder(self.reader.clone(), id, policy, listener)))
+        let aid_slice = aid.unwrap_or(&[]);
+        let (policy, se_hal) = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.prepare_open_basic(aid_slice, p2)?
+        };
+        let Some(se_hal) = se_hal else {
+            return Ok(None);
+        };
+        let Some(select_resp) = Reader::execute_open_basic(&se_hal, aid_slice, p2)
+            .inspect_err(|e| Reader::handle_ioerror(&self.reader, e))?
+        else {
+            return Ok(None);
+        };
+        let res = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.register_basic_channel_opened(self.id, aid_slice, select_resp)
+        };
+        let client_channel_id = match res {
+            Ok(id) => id,
+            Err(e) => {
+                log::error!(
+                    "Failed to register basic channel in RAM, closing hardware channel on chip."
+                );
+                crate::terminal::Terminal::execute_close_channel(
+                    &se_hal,
+                    crate::terminal::ChannelId::BASIC,
+                    true,
+                );
+                return Err(e);
+            }
+        };
+        Ok(Some(AidlChannel::new_native_binder(
+            self.reader.clone(),
+            client_channel_id,
+            policy,
+            listener,
+        )))
     }
 
     fn openLogicalChannel(
@@ -111,13 +164,43 @@ impl ISecureElementSession for AidlSession {
         listener: &Strong<dyn ISecureElementListener>,
     ) -> Result<Option<Strong<dyn ISecureElementChannel>>> {
         self.trace_caller("openLogicalChannel");
-        let (channel_id, policy) = self
-            .reader
-            .lock()
-            .unwrap()
-            .open_logical_channel(self.id, aid.unwrap_or_default(), p2)
-            .trace("openLogicalChannel")?;
-        Ok(channel_id
-            .map(|id| AidlChannel::new_native_binder(self.reader.clone(), id, policy, listener)))
+        let aid_slice = aid.unwrap_or(&[]);
+        let (policy, se_hal) = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.prepare_open_logical(aid_slice, p2)?
+        };
+        if policy == AccessPolicy::AccessDenied {
+            return Ok(None);
+        }
+        let Some(log_resp) = Reader::execute_open_logical(&se_hal, aid_slice, p2)
+            .inspect_err(|e| Reader::handle_ioerror(&self.reader, e))?
+        else {
+            return Ok(None);
+        };
+        let channel_num = log_resp.channelNumber;
+        let res = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.register_logical_channel_opened(self.id, aid_slice, log_resp)
+        };
+        let client_channel_id = match res {
+            Ok(id) => id,
+            Err(e) => {
+                log::error!(
+                    "Failed to register logical channel in RAM, closing hardware channel on chip."
+                );
+                crate::terminal::Terminal::execute_close_channel(
+                    &se_hal,
+                    crate::terminal::ChannelId(channel_num),
+                    true,
+                );
+                return Err(e);
+            }
+        };
+        Ok(Some(AidlChannel::new_native_binder(
+            self.reader.clone(),
+            client_channel_id,
+            policy,
+            listener,
+        )))
     }
 }

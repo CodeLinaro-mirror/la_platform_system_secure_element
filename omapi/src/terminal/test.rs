@@ -1,4 +1,48 @@
 use super::*;
+
+fn test_answer_to_reset(terminal: &Terminal) -> binder::Result<Option<Vec<u8>>> {
+    if !terminal.is_connected {
+        return Ok(None);
+    }
+    let atr = terminal.se_hal().getAtr()?;
+    let have_atr = !atr.is_empty();
+    Ok(have_atr.then_some(atr))
+}
+
+fn test_open_basic_channel(
+    terminal: &mut Terminal,
+    aid: &[u8],
+    p2: i8,
+) -> binder::Result<Option<ChannelId>> {
+    let se_hal = terminal.prepare_open_basic_channel(aid, p2)?;
+    let Some(se_hal) = se_hal else {
+        return Ok(None);
+    };
+    let res = match Terminal::execute_open_basic_channel(&se_hal, aid, p2) {
+        Ok(r) => r,
+        Err(status) => return crate::terminal::convert_hw_exception(status),
+    };
+    let Some(resp) = res else {
+        return Ok(None);
+    };
+    Ok(Some(terminal.register_basic_channel(aid, resp)))
+}
+
+fn test_select_next(
+    terminal: &mut Terminal,
+    channel_id: ChannelId,
+    aid: &[u8],
+) -> binder::Result<bool> {
+    let se_hal = terminal.se_hal().clone();
+    let res = Terminal::execute_select_next(&se_hal, channel_id, aid)?;
+    if let Some(resp) = res {
+        terminal.register_select_next_response(channel_id, resp);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 use crate::utils::create_exception_status;
 use android_hardware_secure_element::aidl::android::hardware::secure_element::{
     ISecureElement::{BnSecureElement, MockISecureElement},
@@ -39,11 +83,11 @@ fn get_answer_to_reset() -> Result<()> {
     let mut terminal = Terminal::new("se_name", se_binder.clone())?;
 
     // Can't get ATR until connected.
-    assert_that!(terminal.answer_to_reset()?, none());
+    assert_that!(test_answer_to_reset(&terminal)?, none());
 
     terminal.set_connected(true);
 
-    assert_that!(terminal.answer_to_reset()?, some(eq("Hello".as_bytes())));
+    assert_that!(test_answer_to_reset(&terminal)?, some(eq("Hello".as_bytes())));
 
     Ok(())
 }
@@ -62,13 +106,14 @@ fn open_basic_channel() -> Result<()> {
     });
     let mut terminal = Terminal::new("se_name", se_binder.clone())?;
 
-    let err = terminal.open_basic_channel(&[], 0x00).unwrap_err();
+    let err = test_open_basic_channel(&mut terminal, &[], 0x00).unwrap_err();
     assert_eq!(err.exception_code(), ExceptionCode::SERVICE_SPECIFIC);
     assert!(err.get_description().contains("Secure Element is not connected"));
 
     terminal.set_connected(true);
 
-    let channel_id = terminal.open_basic_channel(&[], 0x00)?.expect("Should not be None");
+    let channel_id =
+        test_open_basic_channel(&mut terminal, &[], 0x00)?.expect("Should not be None");
     assert!(channel_id.is_basic());
     assert_that!(terminal.select_response(channel_id).unwrap(), eq("ats".as_bytes()));
     assert!(!terminal.channel_closed(channel_id));
@@ -92,7 +137,7 @@ fn open_basic_channel_invalid_p2() -> Result<()> {
     terminal.set_connected(true);
 
     for p2 in 0x00_u8..=0xFF_u8 {
-        let open_result = terminal.open_basic_channel(&[], p2 as i8);
+        let open_result = test_open_basic_channel(&mut terminal, &[], p2 as i8);
         match p2 {
             0x00 | 0x04 | 0x08 | 0x0C => {
                 let channel_id = open_result
@@ -130,7 +175,7 @@ fn open_basic_channel_invalid_aid() -> Result<()> {
 
     for aid_len in 0..20 {
         let aid = vec![0; aid_len];
-        let open_result = terminal.open_basic_channel(&aid, 0x00);
+        let open_result = test_open_basic_channel(&mut terminal, &aid, 0x00);
 
         match aid_len {
             0x00 | 5..=16 => {
@@ -170,11 +215,11 @@ fn reopen_basic_channel() -> Result<()> {
     terminal.set_connected(true);
 
     // First attempt works.
-    let channel_id = terminal.open_basic_channel(&[], 0x00)?;
+    let channel_id = test_open_basic_channel(&mut terminal, &[], 0x00)?;
     assert!(channel_id.expect("Should not be None").is_basic());
 
     // Second time returns None because the channel is already open.
-    let channel_id = terminal.open_basic_channel(&[], 0x00)?;
+    let channel_id = test_open_basic_channel(&mut terminal, &[], 0x00)?;
     assert!(channel_id.is_none());
 
     Ok(())
@@ -253,7 +298,7 @@ fn select_next() -> Result<()> {
     terminal.set_connected(true);
 
     let channel_id = terminal.open_logical_channel(&[], 0x00)?.unwrap();
-    let success = terminal.select_next(channel_id, &aid)?;
+    let success = test_select_next(&mut terminal, channel_id, &aid)?;
     assert!(success);
 
     Ok(())

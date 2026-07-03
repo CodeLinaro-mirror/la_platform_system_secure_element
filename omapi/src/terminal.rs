@@ -28,6 +28,7 @@ use crate::{
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement as HwSe;
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement::ISecureElement;
+use android_hardware_secure_element::aidl::android::hardware::secure_element::LogicalChannelResponse::LogicalChannelResponse;
 use binder::{
     ExceptionCode::{
         ILLEGAL_ARGUMENT, ILLEGAL_STATE, SECURITY, SERVICE_SPECIFIC, UNSUPPORTED_OPERATION,
@@ -35,7 +36,7 @@ use binder::{
     Result, Status, Strong,
 };
 use log::{debug, error, trace, warn};
-use std::{collections::HashMap, fmt::Display, sync::Mutex};
+use std::{collections::HashMap, fmt::Display};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// Newtype for `bool` that indicates whether the [`Terminal`] should re-select the default applet
@@ -86,7 +87,9 @@ pub struct Terminal {
 
     /// Proxy of the underlying SE HAL instance, the binder service that communicates with the
     /// actual hardware.
-    se_hal: Mutex<Strong<dyn ISecureElement>>,
+    /// TODO(b/510199254): Evaluate and implement a dedicated worker thread and message queue
+    /// to own se_hal and serialize all HAL access without holding mutexes across Binder.
+    se_hal: Strong<dyn ISecureElement>,
 
     /// `true` if the SE HAL is connected to the SE.  May be false if the SE is a SIM which has been
     /// removed from the device or if the SE HAL is not yet initialized.
@@ -105,7 +108,7 @@ impl Terminal {
     pub fn new(name: &str, se_hal: Strong<dyn ISecureElement>) -> Result<Terminal> {
         Ok(Terminal {
             name: name.to_owned(),
-            se_hal: Mutex::new(se_hal),
+            se_hal,
             is_connected: false,
             is_default_app_selected_on_basic_channel: true,
             channels: HashMap::new(),
@@ -123,70 +126,91 @@ impl Terminal {
     }
 
     /// Returns true iff the SE is present in the terminal (i.e. the SIM is inserted).
-    pub fn is_secure_element_present(&self) -> Result<bool> {
-        self.se_hal.lock().unwrap().isCardPresent()
-    }
-
-    /// Reset the SE.
-    pub fn reset(&self) -> bool {
-        match self.se_hal.lock().unwrap().reset() {
-            Err(e) => {
-                error!("Got error {e} resetting SE {}.", self.name);
-                // The Java implementation doesn't propagate the error, so we don't either.
-                false
-            }
-            _ => true,
-        }
-    }
-
-    /// Returns the answer to reset (ATR) message returned by the SE when it was last reset.
-    pub fn answer_to_reset(&self) -> Result<Option<Vec<u8>>> {
-        if !self.is_connected {
-            return Ok(None);
-        }
-
-        let atr = self.se_hal.lock().unwrap().getAtr()?;
-        debug!("ATR: [{}]", hex::encode(&atr));
-
-        let have_atr = !atr.is_empty();
-        Ok(have_atr.then_some(atr))
+    pub fn se_hal(&self) -> Strong<dyn ISecureElement> {
+        self.se_hal.clone()
     }
 
     /// Open the basic channel, selecting the specified AID (may be empty) and P2 value.
-    pub fn open_basic_channel(&mut self, aid: &[u8], p2: i8) -> Result<Option<ChannelId>> {
-        trace!("open_basic_channel() {} P2 = 0x{p2:02x}", hex::encode(aid));
-
+    pub fn prepare_open_basic_channel(
+        &mut self,
+        aid: &[u8],
+        p2: i8,
+    ) -> Result<Option<Strong<dyn ISecureElement>>> {
         if !self.channel_closed(ChannelId::BASIC) {
             error!("Basic channel in use");
             return Ok(None);
         }
         self.check_channel_open_requirements(p2, aid)?;
+        Ok(Some(self.se_hal()))
+    }
 
-        if aid.is_empty() && !self.is_default_app_selected_on_basic_channel {
-            error!("Default application is not selected, AID required");
-            return Ok(None);
+    pub fn execute_open_basic_channel(
+        se_hal: &Strong<dyn ISecureElement>,
+        aid: &[u8],
+        p2: i8,
+    ) -> Result<Option<Vec<u8>>> {
+        match se_hal.openBasicChannel(aid, p2) {
+            Ok(response) => Ok(Some(response)),
+            Err(status) => match convert_hw_exception(status) {
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+                _ => Ok(None),
+            },
         }
+    }
 
-        let select_response = match self.se_hal.lock().unwrap().openBasicChannel(aid, p2) {
-            Ok(response) => SelectResponse(response),
-            Err(status) => return convert_hw_exception(status),
-        };
-
+    pub fn register_basic_channel(&mut self, aid: &[u8], select_response: Vec<u8>) -> ChannelId {
         if !aid.is_empty() {
-            self.is_default_app_selected_on_basic_channel = false
-        };
-
-        self.channels.insert(ChannelId::BASIC, select_response);
-        Ok(Some(ChannelId::BASIC))
+            self.is_default_app_selected_on_basic_channel = false;
+        }
+        self.channels.insert(ChannelId::BASIC, SelectResponse(select_response));
+        ChannelId::BASIC
     }
 
     /// Open a logical channel, selecting the specified AID (may be empty) and P2 value.
+    pub fn prepare_open_logical_channel(
+        &mut self,
+        aid: &[u8],
+        p2: i8,
+    ) -> Result<Strong<dyn ISecureElement>> {
+        self.check_channel_open_requirements(p2, aid)?;
+        Ok(self.se_hal())
+    }
+
+    pub fn execute_open_logical_channel(
+        se_hal: &Strong<dyn ISecureElement>,
+        aid: &[u8],
+        p2: i8,
+    ) -> Result<Option<LogicalChannelResponse>> {
+        match se_hal.openLogicalChannel(aid, p2) {
+            Ok(response) => {
+                if response.channelNumber <= 0 {
+                    error!("Invalid logical channel {} received from SE", response.channelNumber);
+                    Ok(None)
+                } else {
+                    Ok(Some(response))
+                }
+            }
+            Err(status) => match convert_hw_exception(status) {
+                Ok(None) => Ok(None),
+                Err(e) => Err(e),
+                _ => Ok(None),
+            },
+        }
+    }
+
+    pub fn register_logical_channel(&mut self, response: LogicalChannelResponse) -> ChannelId {
+        let channel_id = ChannelId(response.channelNumber);
+        self.channels.insert(channel_id, SelectResponse(response.selectResponse));
+        channel_id
+    }
+
     pub fn open_logical_channel(&mut self, aid: &[u8], p2: i8) -> Result<Option<ChannelId>> {
         trace!("open_logical_channel() {} P2 = 0x{p2:02x}", hex::encode(aid));
 
         self.check_channel_open_requirements(p2, aid)?;
 
-        let response = match self.se_hal.lock().unwrap().openLogicalChannel(aid, p2) {
+        let response = match self.se_hal.openLogicalChannel(aid, p2) {
             Ok(response) => response,
             Err(status) => return convert_hw_exception(status),
         };
@@ -207,20 +231,24 @@ impl Terminal {
     }
 
     /// Select the next applet with the same AID on the specified channel.
-    pub fn select_next(&mut self, channel_id: ChannelId, aid: &[u8]) -> Result<bool> {
-        trace!("select_next() on channel {} for AID {}", channel_id, hex::encode(aid));
-
+    pub fn execute_select_next(
+        se_hal: &Strong<dyn ISecureElement>,
+        channel_id: ChannelId,
+        aid: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
         let mut apdu = vec![0x00, 0xA4, 0x04, 0x02, aid.len() as u8];
         apdu.extend_from_slice(aid);
+        let apdu_obj = Apdu::new(&apdu, Some(channel_id))?;
+        let response = crate::terminal::execute_transmit(se_hal, apdu_obj)?;
+        if response.successful() { Ok(Some(response.non_zeroizing_vec())) } else { Ok(None) }
+    }
 
-        let response = self.transmit(channel_id, &apdu, true)?;
-
-        if response.successful() {
-            self.channels.insert(channel_id, SelectResponse(response.non_zeroizing_vec()));
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+    pub fn register_select_next_response(
+        &mut self,
+        channel_id: ChannelId,
+        select_response: Vec<u8>,
+    ) {
+        self.channels.insert(channel_id, SelectResponse(select_response));
     }
 
     /// Get the response returned by the SELECT command sent when the specified channel was
@@ -231,6 +259,24 @@ impl Terminal {
 
     /// Close the specified channel, optionally selecting the default applet if channel is
     /// `ChannelId::BASIC`.
+    pub fn remove_channel(&mut self, id: ChannelId) -> bool {
+        self.channels.remove(&id).is_some()
+    }
+
+    pub fn execute_close_channel(
+        se_hal: &Strong<dyn ISecureElement>,
+        id: ChannelId,
+        send_select: bool,
+    ) {
+        if send_select && id.is_basic() {
+            sensitive!("Sending Select Default applet APDU on channel {:?}", id);
+            if let Ok(apdu) = Apdu::new(&[0x00, 0xA4, 0x04, 0x00], Some(id)) {
+                let _ = crate::terminal::execute_transmit(se_hal, apdu);
+            }
+        }
+        trace!("execute_close_channel() on channel {:?}", id);
+        let _ = se_hal.closeChannel(id.0);
+    }
     pub fn close_channel(&mut self, id: ChannelId, send_select: SendSelectOnClose) -> Result<()> {
         if self.channels.remove(&id).is_none() {
             error!("Got request to close already-closed {id}");
@@ -310,7 +356,7 @@ impl Terminal {
     /// zeroized and the content must not be logged, except with [`trace!`], which is disabled.
     fn send_apdu(&self, apdu: &Apdu) -> Result<ApduResponse> {
         sensitive!("Transmitting: {apdu:?}");
-        ApduResponse::new(self.se_hal.lock().unwrap().transmit(&apdu.0)?).sensitive("transmit")
+        ApduResponse::new(self.se_hal.transmit(&apdu.0)?).sensitive("transmit")
     }
 
     /// Validate connection state and construct an `Apdu` object for transmission.
@@ -331,7 +377,7 @@ impl Terminal {
         }
         let apdu_obj = Apdu::new(apdu, Some(id))?;
         apdu_obj.check_disallowed_iso_commands(priv_caller)?;
-        Ok((self.se_hal.lock().unwrap().clone(), apdu_obj))
+        Ok((self.se_hal.clone(), apdu_obj))
     }
 
     /// Close all open channels on the [`Terminal`]
@@ -368,7 +414,7 @@ impl Terminal {
             }
         }
 
-        if let Err(e) = self.se_hal.lock().unwrap().closeChannel(id.0) {
+        if let Err(e) = self.se_hal.closeChannel(id.0) {
             // Don't return errors caused by closing the basic channel.
             //
             // TODO: Figure out why we don't return them (other than the Java implementation
@@ -923,7 +969,7 @@ impl SecureMessagingConfiguration {
     }
 }
 
-fn convert_hw_exception(status: Status) -> Result<Option<ChannelId>> {
+pub(crate) fn convert_hw_exception(status: Status) -> Result<Option<ChannelId>> {
     debug!("Got error {status:?} from SE");
     if status.exception_code() == SERVICE_SPECIFIC {
         match status.service_specific_error() {
@@ -965,7 +1011,7 @@ fn validate_p2(p2: i8) -> Result<()> {
 ///
 /// Automatically handles ISO 7816-4 procedure bytes, re-sending the command if `6Cxx`
 /// (incorrect `Le`) is received, and chaining `GET DATA` commands if `61xx` is returned.
-pub fn transmit_unlocked(
+pub fn execute_transmit(
     se_hal: &Strong<dyn ISecureElement>,
     mut apdu: Apdu,
 ) -> Result<ApduResponse> {
@@ -974,7 +1020,7 @@ pub fn transmit_unlocked(
     if response.incorrect_le() {
         sensitive!("Wrong Le field, re-sending with correct value {:?}", response.sw2());
         apdu.set_le(response.sw2());
-        return transmit_unlocked(se_hal, apdu).trace("transmit (corrected Le)");
+        return execute_transmit(se_hal, apdu).trace("transmit (corrected Le)");
     }
 
     while response.get_data_required() {
