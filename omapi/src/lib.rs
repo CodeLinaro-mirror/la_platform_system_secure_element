@@ -25,6 +25,7 @@ mod ara;
 mod arf;
 mod reader;
 mod se_service;
+mod stats_client;
 mod system_services;
 mod terminal;
 mod utils;
@@ -32,6 +33,7 @@ mod uuid_mapping;
 
 pub use android_system_services::{AndroidSystemServices, is_debuggable_build};
 pub use se_service::SecureElementService;
+pub use stats_client::{log_se_omapi_reported, log_se_state_changed};
 pub use utils::initialize_logging;
 
 #[cfg(test)]

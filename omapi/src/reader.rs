@@ -18,16 +18,19 @@
 use crate::{
     access_enforcer::{AccessEnforcer, is_isd_r},
     ara::{ApduAccessRule, ApduHeader, DeviceAppId},
+    stats_client::{log_se_omapi_reported, SE_OP_OPEN_CHANNEL},
     system_services::{SystemServices, WaitForReader},
     terminal::{Apdu, ChannelId, HalWorker, SendSelectOnClose, Terminal},
     utils::{binder_exception, ServiceSpecificException::IoError},
 };
-use android_hardware_secure_element::aidl::android::hardware::secure_element::LogicalChannelResponse::LogicalChannelResponse;
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElementCallback::{
     BnSecureElementCallback, ISecureElementCallback,
 };
+use android_hardware_secure_element::aidl::android::hardware::secure_element::LogicalChannelResponse::LogicalChannelResponse;
 use binder::{
-    BinderFeatures, ExceptionCode::{ILLEGAL_STATE, SECURITY, SERVICE_SPECIFIC}, Result, Status, Strong,
+    BinderFeatures, DeathRecipient,
+    ExceptionCode::{ILLEGAL_STATE, SECURITY, SERVICE_SPECIFIC},
+    IBinder, Result, Status, Strong,
 };
 use log::{debug, error, info, trace, warn};
 use std::{
@@ -82,7 +85,6 @@ pub struct ClientChannelId(pub u64);
 /// Reader owns and provides access to an underlying SE [`Terminal`], and is responsible for
 /// managing client sessions and checking access control rules for applications trying to use the
 /// SE.
-#[derive(Debug)]
 pub struct Reader {
     terminal: Terminal,
     access_enforcer: AccessEnforcer,
@@ -92,6 +94,21 @@ pub struct Reader {
     client_channel_id_counter: u64,
     client_channel_id_map: HashMap<ClientChannelId, ChannelId>,
     client_channel_aid_map: HashMap<ClientChannelId, Vec<u8>>,
+    _hal_death_recipient: Option<DeathRecipient>,
+}
+
+impl std::fmt::Debug for Reader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader")
+            .field("terminal", &self.terminal)
+            .field("access_enforcer", &self.access_enforcer)
+            .field("sessions", &self.sessions)
+            .field("session_id_counter", &self.session_id_counter)
+            .field("client_channel_id_counter", &self.client_channel_id_counter)
+            .field("client_channel_id_map", &self.client_channel_id_map)
+            .field("client_channel_aid_map", &self.client_channel_aid_map)
+            .finish()
+    }
 }
 
 impl Reader {
@@ -120,7 +137,22 @@ impl Reader {
             client_channel_id_counter: 0,
             client_channel_id_map: HashMap::new(),
             client_channel_aid_map: HashMap::new(),
+            _hal_death_recipient: None,
         }));
+
+        let reader_arc_clone = reader_arc.clone();
+        let name_owned = name.to_owned();
+        let mut death_recipient = DeathRecipient::new(move || {
+            error!("Secure Element HAL died for {name_owned}, resetting reader state.");
+            let mut guard = reader_arc_clone.lock().unwrap();
+            guard.terminal.on_hal_died();
+            guard.access_enforcer.reset();
+            let _ = guard.prepare_close_sessions();
+        });
+        if let Err(e) = se_hal.as_binder().link_to_death(&mut death_recipient) {
+            error!("Failed to link death recipient to SE HAL for {name}: {e}");
+        }
+        reader_arc.lock().unwrap()._hal_death_recipient = Some(death_recipient);
 
         // The call to [`ISecureElement::init()`] might invoke the callback synchronously (but
         // usually won't).  As such, the lock on `reader_arc` must not be held for the call, to
@@ -447,6 +479,11 @@ impl Reader {
 
     fn get_access_policy(&mut self, aid: &[u8], is_basic_channel: bool) -> Result<AccessPolicy> {
         let client_id = self.system_services.get_client_id()?;
+        log_se_omapi_reported(
+            SE_OP_OPEN_CHANNEL,
+            self.terminal.name(),
+            &client_id.to_metrics_identity(),
+        );
         let is_privileged = self.system_services.is_caller_privileged()?;
         info!(
             "get_access_policy: terminal={}, is_basic_channel={}, is_privileged={}, aid={}",

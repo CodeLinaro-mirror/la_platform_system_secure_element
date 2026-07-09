@@ -631,6 +631,33 @@ fn transmit_disallowed_iso_commands_privileged() -> Result<()> {
     Ok(())
 }
 
+#[gtest]
+fn test_on_hal_died() -> Result<()> {
+    init();
+
+    let se_binder = build_mock_se(|mock_se| {
+        mock_se.expect_openLogicalChannel().times(1).returning(|_, _| {
+            Ok(LogicalChannelResponse {
+                channelNumber: 1,
+                selectResponse: "ats".as_bytes().to_vec(),
+            })
+        });
+        mock_se.expect_closeChannel().with(mp::eq(1)).returning(|_| Ok(()));
+    });
+    let mut terminal = Terminal::new("se_name", se_binder)?;
+    terminal.set_connected(true);
+    assert_that!(terminal.is_connected, eq(true));
+
+    let channel_id = terminal.open_logical_channel(&[], 0x00)?.expect("Channel should open");
+    assert_that!(terminal.channel_closed(channel_id), eq(false));
+
+    terminal.on_hal_died();
+    assert_that!(terminal.is_connected, eq(false));
+    assert_that!(terminal.channel_closed(channel_id), eq(true));
+
+    Ok(())
+}
+
 fn build_mock_se(expectations: impl FnOnce(&mut MockISecureElement)) -> Strong<dyn ISecureElement> {
     let mut se_mock = MockISecureElement::new();
     expectations(&mut se_mock);
