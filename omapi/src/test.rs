@@ -30,7 +30,11 @@ use android_se_omapi::aidl::android::se::omapi::ISecureElementListener::{
 use binder::{BinderFeatures, ExceptionCode, Result, Status, Strong};
 use googletest::{prelude::*, test as gtest};
 use mockall::{predicate as mp, *};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, thread};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    thread,
+};
 
 fn init() {
     crate::test_utils::init(module_path!());
@@ -441,19 +445,19 @@ fn mock_system_services(se: Strong<dyn ISecureElement>) -> Arc<dyn SystemService
 fn build_mock_se(
     additional_expectations: impl FnOnce(&mut MockISecureElement),
 ) -> (Strong<dyn ISecureElement>, impl Fn(bool, &'static str) -> Result<()>) {
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let callback_ref_for_closure = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |cb| {
-        callback_ref_for_closure.borrow_mut().replace(cb.clone());
+    se_mock.expect_init().times(1).returning(move |cb| {
+        callback_ref_for_closure.lock().unwrap().replace(cb.clone());
         Ok(())
     });
     additional_expectations(&mut se_mock);
 
     let se = BnSecureElement::new_binder(se_mock, BinderFeatures::default());
     let callback = move |connected, debug_reason: &'static str| {
-        cb.borrow().as_ref().unwrap().onStateChange(connected, debug_reason)
+        cb.lock().unwrap().as_ref().unwrap().onStateChange(connected, debug_reason)
     };
 
     (se, callback)
@@ -518,18 +522,18 @@ fn wait_for_connection_state(reader_arc: &Arc<std::sync::Mutex<Reader>>, expecte
 fn test_deadlock_is_secure_element_present() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
 
     let cb_for_call = cb.clone();
-    se_mock.expect_isCardPresent().times(1).returning_st(move || {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_isCardPresent().times(1).returning(move || {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "mid_op_callback");
         }
         Ok(true)
@@ -549,12 +553,12 @@ fn test_deadlock_is_secure_element_present() -> Result<()> {
 fn test_no_deadlock_transmit() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
 
@@ -567,9 +571,9 @@ fn test_no_deadlock_transmit() -> Result<()> {
     se_mock.expect_closeChannel().returning(|_| Ok(()));
 
     let cb_for_call = cb.clone();
-    se_mock.expect_transmit().with(mp::eq([0x00, 0x00, 0x00, 0x00])).times(1).returning_st(
+    se_mock.expect_transmit().with(mp::eq([0x00, 0x00, 0x00, 0x00])).times(1).returning(
         move |_| {
-            if let Some(ref callback) = *cb_for_call.borrow() {
+            if let Some(ref callback) = *cb_for_call.lock().unwrap() {
                 let _ = callback.onStateChange(true, "mid_op_callback");
             }
             Ok(vec![0x90, 0x00])
@@ -581,7 +585,7 @@ fn test_no_deadlock_transmit() -> Result<()> {
         Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);
@@ -600,18 +604,18 @@ fn test_no_deadlock_transmit() -> Result<()> {
 fn test_deadlock_open_session() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
 
     let cb_for_call = cb.clone();
-    se_mock.expect_isCardPresent().times(1).returning_st(move || {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_isCardPresent().times(1).returning(move || {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "mid_op_callback");
         }
         Ok(true)
@@ -631,12 +635,12 @@ fn test_deadlock_open_session() -> Result<()> {
 fn test_deadlock_close_sessions() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
 
@@ -646,8 +650,8 @@ fn test_deadlock_close_sessions() -> Result<()> {
     });
 
     let cb_for_call = cb.clone();
-    se_mock.expect_closeChannel().times(1).returning_st(move |_| {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_closeChannel().times(1).returning(move |_| {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "mid_op_callback");
         }
         Ok(())
@@ -658,7 +662,7 @@ fn test_deadlock_close_sessions() -> Result<()> {
         Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);
@@ -690,18 +694,18 @@ fn mock_privileged_system_services(se: Strong<dyn ISecureElement>) -> Arc<dyn Sy
 fn test_deadlock_reset() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
 
     let cb_for_call = cb.clone();
-    se_mock.expect_reset().times(1).returning_st(move || {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_reset().times(1).returning(move || {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "reset");
         }
         Ok(())
@@ -715,7 +719,7 @@ fn test_deadlock_reset() -> Result<()> {
     )?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);
@@ -729,19 +733,19 @@ fn test_deadlock_reset() -> Result<()> {
 fn test_deadlock_get_atr() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
     se_mock.expect_isCardPresent().returning(|| Ok(true));
 
     let cb_for_call = cb.clone();
-    se_mock.expect_getAtr().times(1).returning_st(move || {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_getAtr().times(1).returning(move || {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "get_atr");
         }
         Ok(vec![0x3B, 0x80, 0x01, 0x01])
@@ -752,7 +756,7 @@ fn test_deadlock_get_atr() -> Result<()> {
         Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);
@@ -767,12 +771,12 @@ fn test_deadlock_get_atr() -> Result<()> {
 fn test_deadlock_open_basic_channel() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
     se_mock.expect_isCardPresent().returning(|| Ok(true));
@@ -780,8 +784,8 @@ fn test_deadlock_open_basic_channel() -> Result<()> {
     se_mock.expect_closeChannel().returning(|_| Ok(()));
 
     let cb_for_call = cb.clone();
-    se_mock.expect_openBasicChannel().times(1).returning_st(move |_, _| {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_openBasicChannel().times(1).returning(move |_, _| {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "open_basic");
         }
         Ok(vec![0x90, 0x00])
@@ -792,7 +796,7 @@ fn test_deadlock_open_basic_channel() -> Result<()> {
         Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);
@@ -808,20 +812,20 @@ fn test_deadlock_open_basic_channel() -> Result<()> {
 fn test_deadlock_open_logical_channel() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
     se_mock.expect_isCardPresent().returning(|| Ok(true));
     se_mock.expect_closeChannel().returning(|_| Ok(()));
 
     let cb_for_call = cb.clone();
-    se_mock.expect_openLogicalChannel().times(1).returning_st(move |_, _| {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_openLogicalChannel().times(1).returning(move |_, _| {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "open_logical");
         }
         Ok(LogicalChannelResponse { channelNumber: 1, selectResponse: vec![0x90, 0x00] })
@@ -832,7 +836,7 @@ fn test_deadlock_open_logical_channel() -> Result<()> {
         Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);
@@ -848,12 +852,12 @@ fn test_deadlock_open_logical_channel() -> Result<()> {
 fn test_deadlock_session_close() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
     se_mock.expect_isCardPresent().returning(|| Ok(true));
@@ -862,8 +866,8 @@ fn test_deadlock_session_close() -> Result<()> {
     });
 
     let cb_for_call = cb.clone();
-    se_mock.expect_closeChannel().times(1).returning_st(move |_| {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_closeChannel().times(1).returning(move |_| {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "session_close");
         }
         Ok(())
@@ -874,7 +878,7 @@ fn test_deadlock_session_close() -> Result<()> {
         Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);
@@ -892,12 +896,12 @@ fn test_deadlock_session_close() -> Result<()> {
 fn test_deadlock_channel_close() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
     se_mock.expect_isCardPresent().returning(|| Ok(true));
@@ -906,8 +910,8 @@ fn test_deadlock_channel_close() -> Result<()> {
     });
 
     let cb_for_call = cb.clone();
-    se_mock.expect_closeChannel().times(1).returning_st(move |_| {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_closeChannel().times(1).returning(move |_| {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "channel_close");
         }
         Ok(())
@@ -918,7 +922,7 @@ fn test_deadlock_channel_close() -> Result<()> {
         Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);
@@ -936,12 +940,12 @@ fn test_deadlock_channel_close() -> Result<()> {
 fn test_deadlock_select_next() -> Result<()> {
     init();
 
-    let cb = Rc::new(RefCell::new(None));
+    let cb = Arc::new(Mutex::new(None));
     let cb_clone = cb.clone();
 
     let mut se_mock = MockISecureElement::new();
-    se_mock.expect_init().times(1).returning_st(move |callback| {
-        cb_clone.borrow_mut().replace(callback.clone());
+    se_mock.expect_init().times(1).returning(move |callback| {
+        cb_clone.lock().unwrap().replace(callback.clone());
         Ok(())
     });
     se_mock.expect_isCardPresent().returning(|| Ok(true));
@@ -951,8 +955,8 @@ fn test_deadlock_select_next() -> Result<()> {
     se_mock.expect_closeChannel().returning(|_| Ok(()));
 
     let cb_for_call = cb.clone();
-    se_mock.expect_transmit().times(1).returning_st(move |_| {
-        if let Some(ref callback) = *cb_for_call.borrow() {
+    se_mock.expect_transmit().times(1).returning(move |_| {
+        if let Some(ref callback) = *cb_for_call.lock().unwrap() {
             let _ = callback.onStateChange(true, "select_next");
         }
         Ok(vec![0x90, 0x00])
@@ -963,7 +967,7 @@ fn test_deadlock_select_next() -> Result<()> {
         Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
     let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
 
-    if let Some(ref callback) = *cb.borrow() {
+    if let Some(ref callback) = *cb.lock().unwrap() {
         let _ = callback.onStateChange(true, "init");
     }
     wait_for_connection_state(&reader_arc, true);

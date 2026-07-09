@@ -19,10 +19,9 @@ use crate::{
     access_enforcer::{AccessEnforcer, is_isd_r},
     ara::{ApduAccessRule, ApduHeader, DeviceAppId},
     system_services::{SystemServices, WaitForReader},
-    terminal::{Apdu, ChannelId, SendSelectOnClose, Terminal},
+    terminal::{Apdu, ChannelId, HalWorker, SendSelectOnClose, Terminal},
     utils::{binder_exception, ServiceSpecificException::IoError},
 };
-use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement::ISecureElement;
 use android_hardware_secure_element::aidl::android::hardware::secure_element::LogicalChannelResponse::LogicalChannelResponse;
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElementCallback::{
     BnSecureElementCallback, ISecureElementCallback,
@@ -152,7 +151,7 @@ impl Reader {
         self.terminal.is_connected()
     }
 
-    pub fn se_hal(&self) -> Strong<dyn ISecureElement> {
+    pub fn se_hal(&self) -> HalWorker {
         self.terminal.se_hal()
     }
 
@@ -174,7 +173,7 @@ impl Reader {
         &mut self,
         aid: &[u8],
         p2: i8,
-    ) -> Result<(AccessPolicy, Option<Strong<dyn ISecureElement>>)> {
+    ) -> Result<(AccessPolicy, Option<HalWorker>)> {
         let policy = self.get_access_policy(aid, true)?;
         if policy == AccessPolicy::AccessDenied {
             info!("Access policy is AccessDenied. Aborting channel opening.");
@@ -184,11 +183,7 @@ impl Reader {
         Ok((policy, se_hal))
     }
 
-    pub fn execute_open_basic(
-        se_hal: &Strong<dyn ISecureElement>,
-        aid: &[u8],
-        p2: i8,
-    ) -> Result<Option<Vec<u8>>> {
+    pub fn execute_open_basic(se_hal: &HalWorker, aid: &[u8], p2: i8) -> Result<Option<Vec<u8>>> {
         crate::terminal::Terminal::execute_open_basic_channel(se_hal, aid, p2)
     }
 
@@ -229,7 +224,7 @@ impl Reader {
         &mut self,
         aid: &[u8],
         p2: i8,
-    ) -> Result<(AccessPolicy, Strong<dyn ISecureElement>)> {
+    ) -> Result<(AccessPolicy, HalWorker)> {
         let policy = self.get_access_policy(aid, false)?;
         if policy == AccessPolicy::AccessDenied {
             info!("Access policy is AccessDenied. Aborting channel opening.");
@@ -240,7 +235,7 @@ impl Reader {
     }
 
     pub fn execute_open_logical(
-        se_hal: &Strong<dyn ISecureElement>,
+        se_hal: &HalWorker,
         aid: &[u8],
         p2: i8,
     ) -> Result<Option<LogicalChannelResponse>> {
@@ -274,7 +269,7 @@ impl Reader {
         client_channel_id: ClientChannelId,
         apdu: &[u8],
         privileged_caller: bool,
-    ) -> Result<(Strong<dyn ISecureElement>, Apdu)> {
+    ) -> Result<(HalWorker, Apdu)> {
         let channel_id = self.client_channel_id_map.get(&client_channel_id);
         let Some(channel_id) = channel_id else {
             return binder_exception(ILLEGAL_STATE, &format!("{client_channel_id:?} is closed."));
@@ -288,7 +283,7 @@ impl Reader {
     pub fn prepare_select_next(
         &mut self,
         client_channel_id: ClientChannelId,
-    ) -> Result<Option<(ChannelId, Vec<u8>, Strong<dyn ISecureElement>)>> {
+    ) -> Result<Option<(ChannelId, Vec<u8>, HalWorker)>> {
         let Some(channel_id) = self.client_channel_id_map.get(&client_channel_id) else {
             return binder_exception(ILLEGAL_STATE, &format!("{client_channel_id:?} is closed."));
         };
@@ -299,7 +294,7 @@ impl Reader {
     }
 
     pub fn execute_select_next(
-        se_hal: &Strong<dyn ISecureElement>,
+        se_hal: &HalWorker,
         channel_id: ChannelId,
         aid: &[u8],
     ) -> Result<Option<Vec<u8>>> {
@@ -358,7 +353,7 @@ impl Reader {
     pub fn prepare_close_channel(
         &mut self,
         client_channel_id: ClientChannelId,
-    ) -> (Option<ChannelId>, Strong<dyn ISecureElement>, bool) {
+    ) -> (Option<ChannelId>, HalWorker, bool) {
         let channel_id = if self.client_channel_id_map.contains_key(&client_channel_id) {
             self.take_channel_ids_for_close(vec![client_channel_id]).pop()
         } else {
@@ -367,10 +362,7 @@ impl Reader {
         (channel_id, self.terminal.se_hal(), self.terminal.is_connected())
     }
 
-    pub fn prepare_close_session(
-        &mut self,
-        id: SessionId,
-    ) -> (Vec<ChannelId>, Strong<dyn ISecureElement>, bool) {
+    pub fn prepare_close_session(&mut self, id: SessionId) -> (Vec<ChannelId>, HalWorker, bool) {
         let channel_ids = if let Some(client_channel_ids) = self.sessions.remove(&id) {
             self.take_channel_ids_for_close(client_channel_ids)
         } else {
@@ -382,7 +374,7 @@ impl Reader {
     pub fn prepare_close_session_channels(
         &mut self,
         id: SessionId,
-    ) -> (Vec<ChannelId>, Strong<dyn ISecureElement>, bool) {
+    ) -> (Vec<ChannelId>, HalWorker, bool) {
         let mut tmp = Vec::new();
         let channel_ids = if let Some(client_channel_ids) = self.sessions.get_mut(&id) {
             std::mem::swap(client_channel_ids, &mut tmp);
@@ -393,7 +385,7 @@ impl Reader {
         (channel_ids, self.terminal.se_hal(), self.terminal.is_connected())
     }
 
-    pub fn prepare_close_sessions(&mut self) -> (Vec<ChannelId>, Strong<dyn ISecureElement>, bool) {
+    pub fn prepare_close_sessions(&mut self) -> (Vec<ChannelId>, HalWorker, bool) {
         let mut all_client_ids = Vec::new();
         for (_, mut cids) in self.sessions.drain() {
             all_client_ids.append(&mut cids);
@@ -427,7 +419,7 @@ impl Reader {
     }
 
     /// Reset (reboot, essentially) the SE.
-    pub fn prepare_reset(&self) -> Result<Strong<dyn ISecureElement>> {
+    pub fn prepare_reset(&self) -> Result<HalWorker> {
         if !self.system_services.is_caller_privileged()? {
             return binder_exception(SECURITY, "Caller is not authorized to reset SE");
         }
