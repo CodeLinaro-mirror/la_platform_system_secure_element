@@ -19,12 +19,10 @@ use crate::{
     access_enforcer::{AccessEnforcer, is_isd_r},
     ara::{ApduAccessRule, ApduHeader, DeviceAppId},
     system_services::{SystemServices, WaitForReader},
-    terminal::{Apdu, ApduResponse, ChannelId, SendSelectOnClose, Terminal},
-    utils::{binder_exception, service_specific_exception,
-        ServiceSpecificException::{IoError, SecureElementNotPresent},
-     },
+    terminal::{Apdu, ChannelId, HalWorker, SendSelectOnClose, Terminal},
+    utils::{binder_exception, ServiceSpecificException::IoError},
 };
-use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElement::ISecureElement;
+use android_hardware_secure_element::aidl::android::hardware::secure_element::LogicalChannelResponse::LogicalChannelResponse;
 use android_hardware_secure_element::aidl::android::hardware::secure_element::ISecureElementCallback::{
     BnSecureElementCallback, ISecureElementCallback,
 };
@@ -80,12 +78,6 @@ pub struct SessionId(pub u64);
 /// A non-repeating ID to track a single client's use of a channel.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ClientChannelId(pub u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ChannelType {
-    Basic,
-    Logical,
-}
 
 /// Reader owns and provides access to an underlying SE [`Terminal`], and is responsible for
 /// managing client sessions and checking access control rules for applications trying to use the
@@ -159,19 +151,11 @@ impl Reader {
         self.terminal.is_connected()
     }
 
-    pub fn is_secure_element_present(&self) -> Result<bool> {
-        self.terminal.is_secure_element_present()
+    pub fn se_hal(&self) -> HalWorker {
+        self.terminal.se_hal()
     }
 
-    pub fn get_atr(&self) -> Result<Option<Vec<u8>>> {
-        self.terminal.answer_to_reset()
-    }
-
-    pub fn open_session(&mut self) -> Result<SessionId> {
-        if !self.terminal.is_secure_element_present()? {
-            service_specific_exception(SecureElementNotPresent, "Secure Element is not present.")?
-        }
-
+    pub fn open_session_unlocked(&mut self) -> Result<SessionId> {
         let session_id = SessionId(self.session_id_counter);
         self.sessions.insert(session_id, Vec::new());
         self.session_id_counter = self.session_id_counter.checked_add(1).ok_or_else(|| {
@@ -185,24 +169,87 @@ impl Reader {
         Ok(session_id)
     }
 
-    pub fn open_basic_channel(
+    pub fn prepare_open_basic(
         &mut self,
-        session_id: SessionId,
         aid: &[u8],
         p2: i8,
-    ) -> Result<(Option<ClientChannelId>, AccessPolicy)> {
-        self.open_channel_internal(ChannelType::Basic, session_id, aid, p2)
-            .inspect_err(|err| self.close_on_ioerror(err))
+    ) -> Result<(AccessPolicy, Option<HalWorker>)> {
+        let policy = self.get_access_policy(aid, true)?;
+        if policy == AccessPolicy::AccessDenied {
+            info!("Access policy is AccessDenied. Aborting channel opening.");
+            return Ok((policy, None));
+        }
+        let se_hal = self.terminal.prepare_open_basic_channel(aid, p2)?;
+        Ok((policy, se_hal))
     }
 
-    pub fn open_logical_channel(
+    pub fn execute_open_basic(se_hal: &HalWorker, aid: &[u8], p2: i8) -> Result<Option<Vec<u8>>> {
+        crate::terminal::Terminal::execute_open_basic_channel(se_hal, aid, p2)
+    }
+
+    pub fn register_basic_channel_opened(
         &mut self,
         session_id: SessionId,
         aid: &[u8],
+        select_response: Vec<u8>,
+    ) -> Result<ClientChannelId> {
+        let channel_id = self.terminal.register_basic_channel(aid, select_response);
+        self.register_channel_opened(session_id, channel_id, aid)
+    }
+
+    pub fn register_channel_opened(
+        &mut self,
+        session_id: SessionId,
+        channel_id: ChannelId,
+        aid: &[u8],
+    ) -> Result<ClientChannelId> {
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return binder_exception(ILLEGAL_STATE, &format!("{session_id:?} is closed."));
+        };
+        let client_channel_id = ClientChannelId(self.client_channel_id_counter);
+        self.client_channel_id_map.insert(client_channel_id, channel_id);
+        self.client_channel_aid_map.insert(client_channel_id, aid.to_vec());
+        session.push(client_channel_id);
+        self.client_channel_id_counter =
+            self.client_channel_id_counter.checked_add(1).ok_or_else(|| {
+                Status::new_exception_str(
+                    ILLEGAL_STATE,
+                    Some("Too many channels opened; counter overflow"),
+                )
+            })?;
+        Ok(client_channel_id)
+    }
+
+    pub fn prepare_open_logical(
+        &mut self,
+        aid: &[u8],
         p2: i8,
-    ) -> Result<(Option<ClientChannelId>, AccessPolicy)> {
-        self.open_channel_internal(ChannelType::Logical, session_id, aid, p2)
-            .inspect_err(|err| self.close_on_ioerror(err))
+    ) -> Result<(AccessPolicy, HalWorker)> {
+        let policy = self.get_access_policy(aid, false)?;
+        if policy == AccessPolicy::AccessDenied {
+            info!("Access policy is AccessDenied. Aborting channel opening.");
+            return Ok((policy, self.terminal.se_hal()));
+        }
+        let se_hal = self.terminal.prepare_open_logical_channel(aid, p2)?;
+        Ok((policy, se_hal))
+    }
+
+    pub fn execute_open_logical(
+        se_hal: &HalWorker,
+        aid: &[u8],
+        p2: i8,
+    ) -> Result<Option<LogicalChannelResponse>> {
+        crate::terminal::Terminal::execute_open_logical_channel(se_hal, aid, p2)
+    }
+
+    pub fn register_logical_channel_opened(
+        &mut self,
+        session_id: SessionId,
+        aid: &[u8],
+        response: LogicalChannelResponse,
+    ) -> Result<ClientChannelId> {
+        let channel_id = self.terminal.register_logical_channel(response);
+        self.register_channel_opened(session_id, channel_id, aid)
     }
 
     /// Get the response returned by the SELECT command sent when the specified channel was
@@ -222,7 +269,7 @@ impl Reader {
         client_channel_id: ClientChannelId,
         apdu: &[u8],
         privileged_caller: bool,
-    ) -> Result<(Strong<dyn ISecureElement>, Apdu)> {
+    ) -> Result<(HalWorker, Apdu)> {
         let channel_id = self.client_channel_id_map.get(&client_channel_id);
         let Some(channel_id) = channel_id else {
             return binder_exception(ILLEGAL_STATE, &format!("{client_channel_id:?} is closed."));
@@ -232,24 +279,34 @@ impl Reader {
         Ok((se_hal, apdu_obj))
     }
 
-    /// Process the response returned from an unlocked APDU transmission.
-    ///
-    /// If the transmission resulted in an I/O error, the channel is automatically cleaned up
-    /// and closed in internal memory state before returning the error to the caller.
-    pub fn post_transmit(&mut self, res: Result<ApduResponse>) -> Result<ApduResponse> {
-        res.inspect_err(|e| self.close_on_ioerror(e))
-    }
-
     /// Select the next applet with the same AID on the specified channel.
-    pub fn select_next_on_channel(&mut self, client_channel_id: ClientChannelId) -> Result<bool> {
-        let channel_id = self.client_channel_id_map.get(&client_channel_id);
-        let Some(channel_id) = channel_id else {
+    pub fn prepare_select_next(
+        &mut self,
+        client_channel_id: ClientChannelId,
+    ) -> Result<Option<(ChannelId, Vec<u8>, HalWorker)>> {
+        let Some(channel_id) = self.client_channel_id_map.get(&client_channel_id) else {
             return binder_exception(ILLEGAL_STATE, &format!("{client_channel_id:?} is closed."));
         };
         let aid = self.client_channel_aid_map.get(&client_channel_id).ok_or_else(|| {
             Status::new_exception_str(ILLEGAL_STATE, Some("AID not found for channel"))
         })?;
-        self.terminal.select_next(*channel_id, aid).inspect_err(|e| self.close_on_ioerror(e))
+        Ok(Some((*channel_id, aid.clone(), self.terminal.se_hal())))
+    }
+
+    pub fn execute_select_next(
+        se_hal: &HalWorker,
+        channel_id: ChannelId,
+        aid: &[u8],
+    ) -> Result<Option<Vec<u8>>> {
+        crate::terminal::Terminal::execute_select_next(se_hal, channel_id, aid)
+    }
+
+    pub fn register_select_next_response(
+        &mut self,
+        channel_id: ChannelId,
+        select_response: Vec<u8>,
+    ) {
+        self.terminal.register_select_next_response(channel_id, select_response);
     }
 
     /// Close the specified channel, first selecting the default applet if the channel is
@@ -271,33 +328,76 @@ impl Reader {
     }
 
     /// Close all open channels on the specified session.  If the [`ChannelId::BASIC`] channel is
-    /// open and `send_select` is `true`, the default applet will be selected.
-    pub fn close_session_channels(&mut self, id: SessionId, send_select: SendSelectOnClose) {
-        let mut tmp = Vec::new();
-        if let Some(client_channel_ids) = self.sessions.get_mut(&id) {
-            std::mem::swap(client_channel_ids, &mut tmp);
-            self.close_channel_ids(tmp, send_select);
-        } else {
-            error!("Attempted to close channels for closed {id:?}");
-        }
-    }
 
     /// Close the specified session, and implicitly close all of the open channels on that
     /// session, first selecting the default applet if the channel is [`ChannelId::BASIC`] and
     /// `send_select` is `true`.
-    pub fn close_session(&mut self, id: SessionId, send_select: SendSelectOnClose) {
-        trace!("Closing {id:?}");
-        if let Some(channel_ids) = self.sessions.remove(&id) {
-            self.close_channel_ids(channel_ids, send_select);
-        } else {
-            debug!("Attempted to close closed {id:?}");
+    pub fn take_channel_ids_for_close(
+        &mut self,
+        client_channel_ids: Vec<ClientChannelId>,
+    ) -> Vec<ChannelId> {
+        let mut channel_ids = client_channel_ids
+            .iter()
+            .filter_map(|client_channel_id| {
+                self.client_channel_aid_map.remove(client_channel_id);
+                self.client_channel_id_map.remove(client_channel_id)
+            })
+            .collect::<Vec<ChannelId>>();
+        channel_ids.sort();
+        for id in &channel_ids {
+            let _ = self.terminal.remove_channel(*id);
         }
+        channel_ids
     }
 
-    /// Close all sessions, and implicitly close all of the open channels, first selecting the
-    /// default applet if the channel is [`ChannelId::BASIC`] and `send_select` is `true`.
+    pub fn prepare_close_channel(
+        &mut self,
+        client_channel_id: ClientChannelId,
+    ) -> (Option<ChannelId>, HalWorker, bool) {
+        let channel_id = if self.client_channel_id_map.contains_key(&client_channel_id) {
+            self.take_channel_ids_for_close(vec![client_channel_id]).pop()
+        } else {
+            None
+        };
+        (channel_id, self.terminal.se_hal(), self.terminal.is_connected())
+    }
+
+    pub fn prepare_close_session(&mut self, id: SessionId) -> (Vec<ChannelId>, HalWorker, bool) {
+        let channel_ids = if let Some(client_channel_ids) = self.sessions.remove(&id) {
+            self.take_channel_ids_for_close(client_channel_ids)
+        } else {
+            Vec::new()
+        };
+        (channel_ids, self.terminal.se_hal(), self.terminal.is_connected())
+    }
+
+    pub fn prepare_close_session_channels(
+        &mut self,
+        id: SessionId,
+    ) -> (Vec<ChannelId>, HalWorker, bool) {
+        let mut tmp = Vec::new();
+        let channel_ids = if let Some(client_channel_ids) = self.sessions.get_mut(&id) {
+            std::mem::swap(client_channel_ids, &mut tmp);
+            self.take_channel_ids_for_close(tmp)
+        } else {
+            Vec::new()
+        };
+        (channel_ids, self.terminal.se_hal(), self.terminal.is_connected())
+    }
+
+    pub fn prepare_close_sessions(&mut self) -> (Vec<ChannelId>, HalWorker, bool) {
+        let mut all_client_ids = Vec::new();
+        for (_, mut cids) in self.sessions.drain() {
+            all_client_ids.append(&mut cids);
+        }
+        let channel_ids = self.take_channel_ids_for_close(all_client_ids);
+        (channel_ids, self.terminal.se_hal(), self.terminal.is_connected())
+    }
+
     pub fn close_sessions(&mut self, send_select: SendSelectOnClose) {
         self.terminal.close_channels(send_select);
+        self.client_channel_id_map.clear();
+        self.client_channel_aid_map.clear();
         self.sessions.drain().for_each(|(id, _)| trace!("Closed {id:?}"));
     }
 
@@ -319,67 +419,11 @@ impl Reader {
     }
 
     /// Reset (reboot, essentially) the SE.
-    pub fn reset(&self) -> Result<bool> {
+    pub fn prepare_reset(&self) -> Result<HalWorker> {
         if !self.system_services.is_caller_privileged()? {
             return binder_exception(SECURITY, "Caller is not authorized to reset SE");
         }
-        // TODO: Find out whether this needs to clean up sessions/channels.
-        Ok(self.terminal.reset())
-    }
-
-    fn open_channel_internal(
-        &mut self,
-        channel_type: ChannelType,
-        session_id: SessionId,
-        aid: &[u8],
-        p2: i8,
-    ) -> Result<(Option<ClientChannelId>, AccessPolicy)> {
-        let is_basic_channel = channel_type == ChannelType::Basic;
-        let policy = self.get_access_policy(aid, is_basic_channel)?;
-        if policy == AccessPolicy::AccessDenied {
-            info!("Access policy is AccessDenied. Aborting channel opening.");
-            return Ok((None, policy));
-        }
-        let channel_id = match channel_type {
-            ChannelType::Basic => self.terminal.open_basic_channel(aid, p2)?,
-            ChannelType::Logical => self.terminal.open_logical_channel(aid, p2)?,
-        };
-
-        if let Some(channel_id) = channel_id {
-            let Some(session) = self.sessions.get_mut(&session_id) else {
-                return binder_exception(ILLEGAL_STATE, &format!("{session_id:?} is closed."));
-            };
-            let client_channel_id = ClientChannelId(self.client_channel_id_counter);
-            self.client_channel_id_map.insert(client_channel_id, channel_id);
-            self.client_channel_aid_map.insert(client_channel_id, aid.to_vec());
-            session.push(client_channel_id);
-            self.client_channel_id_counter =
-                self.client_channel_id_counter.checked_add(1).ok_or_else(|| {
-                    Status::new_exception_str(
-                        ILLEGAL_STATE,
-                        Some("Too many channels opened; counter overflow"),
-                    )
-                })?;
-            Ok((Some(client_channel_id), policy))
-        } else {
-            Ok((None, policy))
-        }
-    }
-
-    fn close_channel_ids(
-        &mut self,
-        client_channel_ids: Vec<ClientChannelId>,
-        send_select: SendSelectOnClose,
-    ) {
-        // sort() and rev() are used so we close the basic channel last.
-        let mut channel_ids = client_channel_ids
-            .iter()
-            .filter_map(|client_channel_id| self.client_channel_id_map.remove(client_channel_id))
-            .collect::<Vec<ChannelId>>();
-        channel_ids.sort();
-        for id in channel_ids.into_iter().rev() {
-            let _ = self.terminal.close_channel(id, send_select);
-        }
+        Ok(self.terminal.se_hal())
     }
 
     fn on_state_change(&mut self, connected: bool, debug_reason: &str) {
@@ -487,12 +531,26 @@ impl Reader {
         self.sessions.clone()
     }
 
-    fn close_on_ioerror(&mut self, err: &Status) {
-        if err.exception_code() == SERVICE_SPECIFIC
-            && err.service_specific_error() == IoError as i32
-        {
-            error!("Got IOERROR from SE, closing all sessions.");
-            self.close_sessions(SendSelectOnClose(false));
+    pub fn is_ioerror(&self, err: &Status) -> bool {
+        err.exception_code() == SERVICE_SPECIFIC && err.service_specific_error() == IoError as i32
+    }
+
+    pub fn handle_ioerror(reader: &Arc<Mutex<Reader>>, err: &Status) {
+        let close_info = {
+            let mut guard = reader.lock().unwrap();
+            if guard.is_ioerror(err) {
+                error!("Got IOERROR from SE, closing all sessions.");
+                Some(guard.prepare_close_sessions())
+            } else {
+                None
+            }
+        };
+        if let Some((channel_ids, se_hal, is_connected)) = close_info {
+            if is_connected {
+                for id in channel_ids.into_iter().rev() {
+                    crate::terminal::Terminal::execute_close_channel(&se_hal, id, false);
+                }
+            }
         }
     }
 

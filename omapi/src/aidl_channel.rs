@@ -112,7 +112,16 @@ impl binder::Interface for AidlChannel {}
 impl ISecureElementChannel for AidlChannel {
     fn close(&self) -> Result<()> {
         self.trace_caller("close");
-        self.reader.lock().unwrap().close_channel(self.id, SendSelectOnClose(true))
+        let (channel_id, se_hal, is_connected) = {
+            let mut guard = self.reader.lock().unwrap();
+            guard.prepare_close_channel(self.id)
+        };
+        if is_connected {
+            if let Some(id) = channel_id {
+                crate::terminal::Terminal::execute_close_channel(&se_hal, id, true);
+            }
+        }
+        Ok(()).trace("close")
     }
 
     fn isClosed(&self) -> Result<bool> {
@@ -141,10 +150,9 @@ impl ISecureElementChannel for AidlChannel {
                 reader.prepare_transmit(self.id, apdu, self.policy.privileged_caller())?;
             drop(reader);
 
-            let res = crate::terminal::transmit_unlocked(&se_hal, apdu_obj);
-
-            let mut reader = self.reader.lock().unwrap();
-            reader.post_transmit(res).map(|response| response.non_zeroizing_vec()).trace("transmit")
+            let res = crate::terminal::execute_transmit(&se_hal, apdu_obj)
+                .inspect_err(|e| Reader::handle_ioerror(&self.reader, e));
+            res.map(|response| response.non_zeroizing_vec()).trace("transmit")
         } else {
             binder_exception(SECURITY, "APDU blocked by ARA policy")
         }
@@ -153,7 +161,23 @@ impl ISecureElementChannel for AidlChannel {
     fn selectNext(&self) -> Result<bool> {
         self.trace_caller("selectNext");
         self.check_pid()?;
-        self.reader.lock().unwrap().select_next_on_channel(self.id).trace("selectNext")
+        let (channel_id, aid, se_hal) = {
+            let mut guard = self.reader.lock().unwrap();
+            match guard.prepare_select_next(self.id)? {
+                Some(res) => res,
+                None => return Ok(false),
+            }
+        };
+        let Some(select_resp) = Reader::execute_select_next(&se_hal, channel_id, &aid)
+            .inspect_err(|e| Reader::handle_ioerror(&self.reader, e))?
+        else {
+            return Ok(false).trace("selectNext");
+        };
+        {
+            let mut guard = self.reader.lock().unwrap();
+            guard.register_select_next_response(channel_id, select_resp);
+        }
+        Ok(true).trace("selectNext")
     }
 }
 
