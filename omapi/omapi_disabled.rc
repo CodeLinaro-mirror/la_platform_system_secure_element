@@ -3,8 +3,13 @@ service omapi /system/bin/omapi
     user nobody
     disabled
 
-on property:persist.sys.secure_element.backend=rust
-    start omapi
-
+# Dynamic trigger to stop the native service when in Java Mode or default (empty):
 on property:persist.sys.secure_element.backend=java
     stop omapi
+
+on property:persist.sys.secure_element.backend=""
+    stop omapi
+
+# Dynamic trigger to start the native service when switched to Rust Mode:
+on property:persist.sys.secure_element.backend=rust
+    start omapi
