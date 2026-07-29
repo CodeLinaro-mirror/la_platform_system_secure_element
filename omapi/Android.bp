@@ -91,9 +91,14 @@ genrule {
 
 rust_binary {
     name: "omapi",
-    vintf_fragment_modules: [
-        "omapi.xml",
-    ],
+    vintf_fragment_modules: select(release_flag("RELEASE_NATIVE_OMAPI"), {
+        true: [
+            "omapi_v2.xml",
+        ],
+        default: [
+            "omapi.xml",
+        ],
+    }),
     srcs: [
         "src/omapi_main.rs",
         ":omapi_build_config",
@@ -119,6 +124,11 @@ rust_binary {
 vintf_fragment {
     name: "omapi.xml",
     src: "omapi.xml",
+}
+
+vintf_fragment {
+    name: "omapi_v2.xml",
+    src: "omapi_v2.xml",
 }
 
 prebuilt_etc {
