@@ -70,11 +70,17 @@ rust_test {
     features: ["disallow_unknown_ara_tags"],
 }
 
+// Select omapi enablement configs when global RELEASE_NATIVE_OMAPI
+// or any target-isolated flag (e.g. RELEASE_NATIVE_OMAPI_{SOMETHING}) is enabled.
 prebuilt_etc {
     name: "omapi.rc",
-    src: select(release_flag("RELEASE_NATIVE_OMAPI"), {
-        true: "omapi_enabled.rc",
-        default: "omapi_disabled.rc",
+    src: select((
+        release_flag("RELEASE_NATIVE_OMAPI"),
+        release_flag("RELEASE_NATIVE_OMAPI_CUTTLEFISH"),
+    ), {
+        (true, default): "omapi_enabled.rc",
+        (default, true): "omapi_enabled.rc",
+        (default, default): "omapi_disabled.rc",
     }),
     sub_dir: "init",
     filename: "omapi.rc",
@@ -83,19 +89,29 @@ prebuilt_etc {
 genrule {
     name: "omapi_build_config",
     out: ["omapi_build_config.rs"],
-    cmd: select(release_flag("RELEASE_NATIVE_OMAPI"), {
-        true: "echo 'const DEFAULT_BACKEND: &str = \"rust\";' > $(out)",
-        default: "echo 'const DEFAULT_BACKEND: &str = \"java\";' > $(out)",
+    cmd: select((
+        release_flag("RELEASE_NATIVE_OMAPI"),
+        release_flag("RELEASE_NATIVE_OMAPI_CUTTLEFISH"),
+    ), {
+        (true, default): "echo 'const DEFAULT_BACKEND: &str = \"rust\";' > $(out)",
+        (default, true): "echo 'const DEFAULT_BACKEND: &str = \"rust\";' > $(out)",
+        (default, default): "echo 'const DEFAULT_BACKEND: &str = \"java\";' > $(out)",
     }),
 }
 
 rust_binary {
     name: "omapi",
-    vintf_fragment_modules: select(release_flag("RELEASE_NATIVE_OMAPI"), {
-        true: [
+    vintf_fragment_modules: select((
+        release_flag("RELEASE_NATIVE_OMAPI"),
+        release_flag("RELEASE_NATIVE_OMAPI_CUTTLEFISH"),
+    ), {
+        (true, default): [
             "omapi_v2.xml",
         ],
-        default: [
+        (default, true): [
+            "omapi_v2.xml",
+        ],
+        (default, default): [
             "omapi.xml",
         ],
     }),
@@ -110,14 +126,24 @@ rust_binary {
         "libomapi",
         "librustutils",
     ],
-    required: [
-        "omapi.rc",
-        "hal_uuid_map_config_default",
-    ] + select(release_flag("RELEASE_NATIVE_OMAPI"), {
-        true: [
+    required: select((
+        release_flag("RELEASE_NATIVE_OMAPI"),
+        release_flag("RELEASE_NATIVE_OMAPI_CUTTLEFISH"),
+    ), {
+        (true, default): [
+            "omapi.rc",
+            "hal_uuid_map_config_default",
             "SecureElement",
         ],
-        default: [],
+        (default, true): [
+            "omapi.rc",
+            "hal_uuid_map_config_default",
+            "SecureElement",
+        ],
+        (default, default): [
+            "omapi.rc",
+            "hal_uuid_map_config_default",
+        ],
     }),
 }
 
