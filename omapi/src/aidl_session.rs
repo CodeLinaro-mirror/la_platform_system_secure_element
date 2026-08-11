@@ -18,14 +18,14 @@
 use crate::{
     aidl_channel::AidlChannel,
     reader::{AccessPolicy, Reader, SessionId},
-    utils::TraceResultExt,
+    utils::{TraceResultExt, binder_exception},
 };
 use android_se_omapi::aidl::android::se::omapi::{
     ISecureElementChannel::ISecureElementChannel,
     ISecureElementListener::ISecureElementListener,
     ISecureElementSession::{BnSecureElementSession, ISecureElementSession},
 };
-use binder::{BinderFeatures, Result, Strong, ThreadState};
+use binder::{BinderFeatures, ExceptionCode::ILLEGAL_STATE, Result, Strong, ThreadState};
 use log::trace;
 use std::sync::{Arc, Mutex};
 
@@ -121,6 +121,9 @@ impl ISecureElementSession for AidlSession {
         let aid_slice = aid.unwrap_or(&[]);
         let (policy, se_hal) = {
             let mut guard = self.reader.lock().unwrap();
+            if guard.is_session_closed(self.id) {
+                return binder_exception(ILLEGAL_STATE, "Session is closed.");
+            }
             guard.prepare_open_basic(aid_slice, p2)?
         };
         let Some(se_hal) = se_hal else {
@@ -141,6 +144,10 @@ impl ISecureElementSession for AidlSession {
                 log::error!(
                     "Failed to register basic channel in RAM, closing hardware channel on chip."
                 );
+                {
+                    let mut guard = self.reader.lock().unwrap();
+                    let _ = guard.remove_channel(crate::terminal::ChannelId::BASIC);
+                }
                 crate::terminal::Terminal::execute_close_channel(
                     &se_hal,
                     crate::terminal::ChannelId::BASIC,
@@ -167,6 +174,9 @@ impl ISecureElementSession for AidlSession {
         let aid_slice = aid.unwrap_or(&[]);
         let (policy, se_hal) = {
             let mut guard = self.reader.lock().unwrap();
+            if guard.is_session_closed(self.id) {
+                return binder_exception(ILLEGAL_STATE, "Session is closed.");
+            }
             guard.prepare_open_logical(aid_slice, p2)?
         };
         if policy == AccessPolicy::AccessDenied {

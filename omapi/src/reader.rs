@@ -187,14 +187,27 @@ impl Reader {
         crate::terminal::Terminal::execute_open_basic_channel(se_hal, aid, p2)
     }
 
+    pub fn remove_channel(&mut self, id: ChannelId) -> bool {
+        self.terminal.remove_channel(id)
+    }
+
     pub fn register_basic_channel_opened(
         &mut self,
         session_id: SessionId,
         aid: &[u8],
         select_response: Vec<u8>,
     ) -> Result<ClientChannelId> {
+        if self.is_session_closed(session_id) {
+            return binder_exception(ILLEGAL_STATE, &format!("{session_id:?} is closed."));
+        }
         let channel_id = self.terminal.register_basic_channel(aid, select_response);
-        self.register_channel_opened(session_id, channel_id, aid)
+        match self.register_channel_opened(session_id, channel_id, aid) {
+            Ok(client_id) => Ok(client_id),
+            Err(e) => {
+                let _ = self.terminal.remove_channel(channel_id);
+                Err(e)
+            }
+        }
     }
 
     pub fn register_channel_opened(
@@ -248,8 +261,17 @@ impl Reader {
         aid: &[u8],
         response: LogicalChannelResponse,
     ) -> Result<ClientChannelId> {
+        if self.is_session_closed(session_id) {
+            return binder_exception(ILLEGAL_STATE, &format!("{session_id:?} is closed."));
+        }
         let channel_id = self.terminal.register_logical_channel(response);
-        self.register_channel_opened(session_id, channel_id, aid)
+        match self.register_channel_opened(session_id, channel_id, aid) {
+            Ok(client_id) => Ok(client_id),
+            Err(e) => {
+                let _ = self.terminal.remove_channel(channel_id);
+                Err(e)
+            }
+        }
     }
 
     /// Get the response returned by the SELECT command sent when the specified channel was

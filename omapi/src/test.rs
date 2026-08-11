@@ -18,7 +18,7 @@ use crate::{
     system_services::{
         ClientId, MockSystemServices, SeSecurityProfile, SystemServices, WaitForReader,
     },
-    utils::ServiceSpecificException,
+    utils::{ServiceSpecificException, service_specific_exception},
 };
 use android_hardware_secure_element::aidl::android::hardware::secure_element::{
     ISecureElement::{BnSecureElement, IOERROR, ISecureElement, MockISecureElement},
@@ -977,6 +977,57 @@ fn test_deadlock_select_next() -> Result<()> {
     let channel = session.openLogicalChannel(None, 0x00, &death_listener)?.unwrap();
 
     let _ = channel.selectNext();
+
+    Ok(())
+}
+
+#[gtest]
+fn open_basic_channel_after_ioerror_on_closed_session() -> Result<()> {
+    init();
+
+    let mut seq = Sequence::new();
+    let (se, on_state_change) = build_mock_se(|mock| {
+        expect_is_card_present(mock, &mut seq, true);
+        expect_open_logical_channel_success(mock, &mut seq, 1, vec![0x90, 0x00]);
+        mock.expect_transmit().times(1).in_sequence(&mut seq).returning(|_| {
+            service_specific_exception(
+                ServiceSpecificException::IoError,
+                "Simulated IOERROR from SE",
+            )
+        });
+        expect_close_channel(mock, &mut seq, 1);
+
+        expect_is_card_present(mock, &mut seq, true);
+        expect_open_basic_channel_success(mock, &mut seq, vec![0x90, 0x00]);
+        expect_select_default(mock, &mut seq);
+        expect_close_channel(mock, &mut seq, 0);
+    });
+
+    let reader_arc =
+        Reader::new_arc(&reader_name("ESE0"), WaitForReader(true), mock_system_services(se))?;
+    let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
+
+    on_state_change(true, "init")?;
+    wait_for_connection_state(&reader_arc, true);
+
+    let death_listener = TestListener::new_binder();
+
+    let session1 = binder_ref.openSession()?;
+    let channel1 =
+        session1.openLogicalChannel(Some(b"LOGICAL_AID"), 0x00, &death_listener)?.unwrap();
+
+    let transmit_err = channel1.transmit(&[0x00, 0x00, 0x00, 0x00]);
+    assert!(transmit_err.is_err(), "Transmit must fail with IOERROR");
+    assert!(session1.isClosed()?, "Session 1 must be closed after IOERROR");
+
+    let basic_err = session1.openBasicChannel(Some(b"SEMS_AID"), 0x00, &death_listener);
+    assert!(basic_err.is_err(), "openBasicChannel on closed session must return error");
+
+    let session2 = binder_ref.openSession()?;
+    assert!(!session2.isClosed()?, "Session 2 must be open and valid");
+
+    let channel2 = session2.openBasicChannel(Some(b"DCK_AID"), 0x00, &death_listener)?;
+    assert!(channel2.is_some(), "Basic channel must be successfully allocated for valid Session 2");
 
     Ok(())
 }
