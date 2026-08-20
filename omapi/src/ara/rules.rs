@@ -382,7 +382,7 @@ impl RuleSet {
 /// [`RuleSpecificity::Highest`] rule.
 fn handle_aid_shadowing_rule(rules: &mut BTreeMap<AraMMatchCriteria, AraMAccessRules>) {
     let mut shadowing_aids = BTreeSet::new();
-    for (criteria, _) in rules.iter() {
+    for criteria in rules.keys() {
         if criteria.specificity() == RuleSpecificity::Highest {
             shadowing_aids.insert(criteria.aid_ref.clone());
         }
