@@ -92,6 +92,7 @@ impl<'a> Parseable<'a> for Object<'a> {
         }
 
         let (tag, value, remainder) = Value::parse(header, remainder)?;
+        let remainder = if remainder.iter().all(|&b| b == 0x00) { &[] } else { remainder };
         Ok((Object { tag, value }, remainder))
     }
 }
@@ -236,7 +237,7 @@ impl Tag {
             [0xCA] => Self::PkgRefDo,
             [0xD0] => Self::ApduArDo,
             [0xD1] => Self::NfcArDo,
-            [0xD8] => Self::PermArDo,
+            [0xDB] => Self::PermArDo,
             [0xE1] => Self::RefDo,
             [0xE2] => Self::RefArDo,
             [0xE3] => Self::ArDo,
@@ -258,7 +259,7 @@ impl Tag {
             Tag::RefArDo => &[0xE2],
             Tag::RefDo => &[0xE1],
             Tag::ResponseRefreshTagDo => &[0xDF, 0x20],
-            Tag::PermArDo => &[0xD8],
+            Tag::PermArDo => &[0xDB],
             Tag::ResponseAllRefArDo => &[0xFF, 0x40],
             Tag::Unknown(vec) => vec,
         }
@@ -530,6 +531,58 @@ mod tests {
 
         let result = parse(&data);
         assert!(result.is_err());
+        Ok(())
+    }
+
+    #[gtest]
+    fn test_parse_rule_with_perm_ar_do() -> Result<()> {
+        let data = [
+            0xE2, 0x0D, // REF-AR-DO (Length: 13)
+            0xE1, 0x05, // REF-DO (Length: 5)
+            0xC1, 0x03, 0xAA, 0xBB, 0xCC, // DeviceAppId (Tag: C1)
+            0xE3, 0x04, // AR-DO (Length: 4)
+            0xDB, 0x02, 0x00, 0x01, // PermArDo (Tag: DB, Value: 0x0001)
+        ];
+
+        let (obj, remainder) = parse(&data)?;
+        assert!(remainder.is_empty());
+        assert_eq!(obj.tag, Tag::RefArDo);
+
+        if let Value::Constructed(ref_ar_children) = obj.value {
+            assert_eq!(ref_ar_children.len(), 2);
+            let ar_do = &ref_ar_children[1];
+            assert_eq!(ar_do.tag, Tag::ArDo);
+            if let Value::Constructed(ar_children) = &ar_do.value {
+                assert_eq!(ar_children.len(), 1);
+                assert_eq!(ar_children[0].tag, Tag::PermArDo);
+                assert_eq!(ar_children[0].value, Value::Primitive(&[0x00, 0x01]));
+            }
+        }
+
+        Ok(())
+    }
+
+    #[gtest]
+    fn test_padding_nul_bytes_resiliency() -> Result<()> {
+        let data = [
+            0xE1, // RefDo tag
+            0x05, // Length of RefDo
+            0x4F, 0x01, 0xAA, // Child: AidRefDo tag, length 1, value AA
+            0x00, 0x00, // Inner child trailing padding
+            0x00, 0x00, // Trailing padding
+        ];
+
+        let (obj, remainder) = parse(&data)?;
+        assert_eq!(remainder.len(), 0); // Trailing padding should be fully stripped
+        assert_eq!(obj.tag, Tag::RefDo);
+
+        if let Value::Constructed(children) = obj.value {
+            assert_eq!(children.len(), 1);
+            assert_eq!(children[0].tag, Tag::AidRefDoSpecificApplet);
+        } else {
+            panic!("Expected constructed object");
+        }
+
         Ok(())
     }
 }
