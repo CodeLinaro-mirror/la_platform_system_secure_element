@@ -810,6 +810,96 @@ fn expect_ara_m_request(mock: &mut ISecureElement::MockISecureElement, is_presen
     mock.expect_closeChannel().returning(|_| Ok(()));
 }
 
+#[gtest]
+fn test_rules_cache_gating() -> Result<()> {
+    init();
+
+    // Verifies rules are cached in RAM: 2nd update_rules() skips GET_ALL_RULES because the
+    // card's refresh tag matches RAM (reducing transmits from 6 to 5 across 3 channel opens),
+    // and on_state_change() invalidates the cache to force a full re-fetch.
+    let se_binder = mock_se(|mock| {
+        mock.expect_isCardPresent().returning(|| Ok(true));
+
+        mock.expect_openLogicalChannel().times(3).with(mp::eq(ARA_M_AID), mp::eq(0)).returning(
+            |_, _| Ok(LogicalChannelResponse { channelNumber: 1, selectResponse: vec![] }),
+        );
+
+        let mut refresh_response =
+            tlv::Object::new(tlv::Tag::ResponseRefreshTagDo, tlv::Value::Primitive(&[0; 8]))
+                .to_ber();
+        refresh_response.extend_from_slice(&[0x90, 0x00]);
+
+        let mut rules_response = tlv::Object::new(
+            tlv::Tag::ResponseAllRefArDo,
+            tlv::Value::Constructed(vec![tlv::Object::new(
+                tlv::Tag::RefArDo,
+                tlv::Value::Constructed(vec![
+                    tlv::Object::new(
+                        tlv::Tag::RefDo,
+                        tlv::Value::Constructed(vec![
+                            tlv::Object::new(
+                                tlv::Tag::AidRefDoSpecificApplet,
+                                tlv::Value::Primitive(&[]),
+                            ),
+                            tlv::Object::new(
+                                tlv::Tag::DeviceAppIdRefDo,
+                                tlv::Value::Primitive(&[]),
+                            ),
+                        ]),
+                    ),
+                    tlv::Object::new(
+                        tlv::Tag::ArDo,
+                        tlv::Value::Constructed(vec![tlv::Object::new(
+                            tlv::Tag::ApduArDo,
+                            tlv::Value::Primitive(&[1]),
+                        )]),
+                    ),
+                ]),
+            )]),
+        )
+        .to_ber();
+        rules_response.extend_from_slice(&[0x90, 0x00]);
+
+        let mut calls_count = 0;
+        let r1 = refresh_response.clone();
+        let r2 = rules_response.clone();
+        let r3 = refresh_response.clone();
+        let r4 = refresh_response.clone();
+        let r5 = rules_response.clone();
+        mock.expect_transmit().times(5).returning(move |_apdu| {
+            calls_count += 1;
+            match calls_count {
+                1 => Ok(r1.clone()),
+                2 => Ok(r2.clone()),
+                3 => Ok(r3.clone()),
+                4 => Ok(r4.clone()),
+                5 => Ok(r5.clone()),
+                _ => panic!("Unexpected transmit call number {}", calls_count),
+            }
+        });
+
+        mock.expect_closeChannel().times(3).returning(|_| Ok(()));
+    });
+
+    let system_services = mock_system_services(
+        Ok(se_binder),
+        SeSecurityProfile { use_ara_applet: true, use_arf: false, full_access: false },
+        /* platform_rules */ Ok(vec![]),
+        /* is_caller_privileged_result */ Ok(true),
+        |_mock| {},
+    );
+
+    let reader_arc = Reader::new_arc("ESE0", WaitForReader(true), system_services)?;
+    let mut reader = reader_arc.lock().unwrap();
+
+    reader.update_rules()?;
+    reader.update_rules()?;
+    reader.on_state_change(true, "test-reset");
+    reader.update_rules()?;
+
+    Ok(())
+}
+
 fn expect_transmit(mock: &mut ISecureElement::MockISecureElement, apdu: &[u8], response: &[u8]) {
     let response = [response, &[0x90, 0x00][..]].concat();
     mock.expect_transmit()

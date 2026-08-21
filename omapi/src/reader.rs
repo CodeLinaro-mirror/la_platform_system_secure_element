@@ -440,8 +440,8 @@ impl Reader {
             .is_some_and(|channel_id| channel_id.is_basic())
     }
 
-    /// Reset (reboot, essentially) the SE.
-    pub fn prepare_reset(&self) -> Result<HalWorker> {
+    /// Prepare to reset (reboot, essentially) the SE.
+    pub fn prepare_reset(&mut self) -> Result<HalWorker> {
         if !self.system_services.is_caller_privileged()? {
             return binder_exception(SECURITY, "Caller is not authorized to reset SE");
         }
@@ -546,6 +546,10 @@ impl Reader {
         let Self { terminal, access_enforcer, .. } = self;
         access_enforcer.update_rule_cache(terminal)?;
         Ok(())
+    }
+
+    pub(crate) fn rules_read(&self) -> bool {
+        self.access_enforcer.rules_read()
     }
 
     #[cfg(test)]
