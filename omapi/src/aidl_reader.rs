@@ -103,7 +103,7 @@ impl ISecureElementReader for AidlReader {
     fn reset(&self) -> Result<bool> {
         self.trace_caller("reset");
         let se_hal = {
-            let guard = self.reader.lock().unwrap();
+            let mut guard = self.reader.lock().unwrap();
             guard.prepare_reset()?
         };
         let res = match se_hal.reset() {
