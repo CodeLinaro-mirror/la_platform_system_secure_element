@@ -23,7 +23,7 @@
 
 use crate::{
     aidl_session::AidlSession,
-    reader::Reader,
+    reader::{Reader, SessionId},
     utils::TraceResultExt,
     utils::{ServiceSpecificException::SecureElementNotPresent, service_specific_exception},
 };
@@ -33,16 +33,22 @@ use android_se_omapi::aidl::android::se::omapi::{
 };
 use binder::{BinderFeatures, Result, Strong, ThreadState};
 use log::trace;
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
-#[derive(Clone)]
 pub struct AidlReader {
     reader: Arc<Mutex<Reader>>,
+    my_sessions: Mutex<HashSet<SessionId>>,
 }
 
 impl AidlReader {
     pub fn new_native_binder(reader: Arc<Mutex<Reader>>) -> Strong<dyn ISecureElementReader> {
-        BnSecureElementReader::new_binder(AidlReader { reader }, BinderFeatures::default())
+        BnSecureElementReader::new_binder(
+            AidlReader { reader, my_sessions: Mutex::new(HashSet::new()) },
+            BinderFeatures::default(),
+        )
     }
 
     fn trace_caller(&self, method: &str) {
@@ -83,14 +89,16 @@ impl ISecureElementReader for AidlReader {
             let mut guard = self.reader.lock().unwrap();
             guard.open_session_unlocked()?
         };
+        self.my_sessions.lock().unwrap().insert(session_id);
         Ok(AidlSession::new_native_binder(self.reader.clone(), session_id))
     }
 
     fn closeSessions(&self) -> Result<()> {
         self.trace_caller("closeSessions");
+        let my_sids = std::mem::take(&mut *self.my_sessions.lock().unwrap());
         let (channel_ids, se_hal, is_connected) = {
             let mut guard = self.reader.lock().unwrap();
-            guard.prepare_close_sessions()
+            guard.prepare_close_sessions_for(&my_sids)
         };
         if is_connected {
             for id in channel_ids.into_iter().rev() {

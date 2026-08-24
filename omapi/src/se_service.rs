@@ -41,7 +41,6 @@ const MULTISIM_PROP: &str = "persist.radio.multisim.config";
 
 struct ReaderRefs {
     reader_arc: Arc<Mutex<Reader>>,
-    binder_ref: Strong<dyn ISecureElementReader>,
 }
 
 type ReadersMap = Mutex<BTreeMap<String, ReaderRefs>>;
@@ -180,8 +179,7 @@ fn refresh_terminals(
             let wait_for_reader = WaitForReader(index == 1);
             match Reader::new_arc(&name, wait_for_reader, system_services.clone()) {
                 Ok(reader_arc) => {
-                    let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
-                    e.insert(ReaderRefs { reader_arc, binder_ref });
+                    e.insert(ReaderRefs { reader_arc });
                 }
                 Err(e) => {
                     error!("Failed to add terminal {}: {:?}", name, e);
@@ -233,7 +231,7 @@ impl ISecureElementService for SecureElementService {
         let readers = self.readers.lock().unwrap();
         readers
             .get(reader)
-            .map(|se_binder| se_binder.binder_ref.clone())
+            .map(|se_binder| AidlReader::new_native_binder(se_binder.reader_arc.clone()))
             .ok_or_else(|| create_invalid_reader_exception(reader))
     }
 
@@ -283,8 +281,7 @@ fn enumerate_readers(
         match Reader::new_arc(&name, WaitForReader(wait), system_services.clone()) {
             Ok(reader_arc) => {
                 trace!("Added reader {name}");
-                let binder_ref = AidlReader::new_native_binder(reader_arc.clone());
-                result.insert(name, ReaderRefs { reader_arc, binder_ref });
+                result.insert(name, ReaderRefs { reader_arc });
                 index += 1;
             }
             Err(e) => {

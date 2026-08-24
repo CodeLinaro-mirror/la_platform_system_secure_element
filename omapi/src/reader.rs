@@ -31,7 +31,7 @@ use binder::{
 };
 use log::{debug, error, info, trace, warn};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
@@ -404,6 +404,22 @@ impl Reader {
         } else {
             Vec::new()
         };
+        (channel_ids, self.terminal.se_hal(), self.terminal.is_connected())
+    }
+
+    /// Removes the specified target sessions from the reader and collects all their allocated
+    /// channels for closure.
+    pub fn prepare_close_sessions_for(
+        &mut self,
+        target_sessions: &HashSet<SessionId>,
+    ) -> (Vec<ChannelId>, HalWorker, bool) {
+        let mut target_client_ids = Vec::new();
+        for session_id in target_sessions {
+            if let Some(mut cids) = self.sessions.remove(session_id) {
+                target_client_ids.append(&mut cids);
+            }
+        }
+        let channel_ids = self.take_channel_ids_for_close(target_client_ids);
         (channel_ids, self.terminal.se_hal(), self.terminal.is_connected())
     }
 
