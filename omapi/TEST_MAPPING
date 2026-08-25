@@ -1,0 +1,10 @@
+{
+  "presubmit": [
+    {
+      "name": "libomapi_test"
+    },
+    {
+      "name": "libomapi_test_disallow_unknown_tags"
+    }
+  ]
+}

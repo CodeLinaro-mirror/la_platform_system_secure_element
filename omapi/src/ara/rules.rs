@@ -71,14 +71,7 @@ impl<T: ConvertibleFromTlvVec> ConvertibleFromTlv for T {
     fn from_tlv(tlv: tlv::Object) -> Result<Self> {
         ensure!(*tlv.tag() == T::parent_tag());
         match tlv.get_content() {
-            tlv::Value::Constructed(vec) => {
-                // TODO(b/510199254): Consider taking Iterator instead of Vec to avoid allocations.
-                let filtered_vec = vec
-                    .into_iter()
-                    .filter(|obj| !matches!(obj.tag(), tlv::Tag::Unknown(_)))
-                    .collect();
-                T::from_tlv_vec(filtered_vec)
-            }
+            tlv::Value::Constructed(vec) => T::from_tlv_vec(vec),
             other => bail!("Invalid content {other} for {}", T::parent_tag()),
         }
     }

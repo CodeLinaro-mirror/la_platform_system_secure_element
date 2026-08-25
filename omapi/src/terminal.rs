@@ -22,6 +22,10 @@ mod test;
 
 use crate::{
     sensitive,
+    stats_client::{
+        log_se_state_changed, SE_STATE_CONNECTED, SE_STATE_DISCONNECTED, SE_STATE_HALCRASH,
+        SE_STATE_INITIALIZED,
+    },
     utils::{
         ServiceSpecificException::*, TraceResultExt, binder_exception, service_specific_exception,
     },
@@ -232,6 +236,7 @@ pub struct Terminal {
 impl Terminal {
     /// Create a [`Terminal`] object that provides access to the SE reader referenced by `se_hal`.
     pub fn new(name: &str, se_hal: Strong<dyn ISecureElement>) -> Result<Terminal> {
+        log_se_state_changed(SE_STATE_INITIALIZED, "INIT", name);
         Ok(Terminal {
             name: name.to_owned(),
             hal_worker: HalWorker::new(name, se_hal),
@@ -435,8 +440,18 @@ impl Terminal {
 
         self.is_connected = connected;
         if connected {
+            log_se_state_changed(SE_STATE_CONNECTED, "CONNECTED", &self.name);
             self.is_default_app_selected_on_basic_channel = true;
+        } else {
+            log_se_state_changed(SE_STATE_DISCONNECTED, "DISCONNECTED", &self.name);
         }
+    }
+
+    /// Handles HAL death / crash by closing channels, marking disconnected, and logging HALCRASH.
+    pub fn on_hal_died(&mut self) {
+        self.close_channels(SendSelectOnClose(false));
+        self.is_connected = false;
+        log_se_state_changed(SE_STATE_HALCRASH, "HALCRASH", &self.name);
     }
 
     /// SECURITY NOTE:  APDU and response contents may be sensitive, so any copies must be
