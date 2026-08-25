@@ -1016,7 +1016,7 @@ fn test_invalid_rule() -> Result<()> {
     if cfg!(feature = "disallow_unknown_ara_tags") {
         expect_that!(
             contains_unknown.unwrap_err().root_cause().to_string(),
-            contains_substring("Invalid tag Unknown")
+            contains_substring("found Unknown")
         );
     } else {
         assert!(contains_unknown.is_ok(), "Got unexpected error {contains_unknown:?}");

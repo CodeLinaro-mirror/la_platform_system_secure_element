@@ -28,6 +28,7 @@ rust_defaults {
         "libitertools",
         "liblog_rust",
         "libmockall",
+        "libnix",
         "librustutils",
         "libserde_xml_rs",
         "libserde",

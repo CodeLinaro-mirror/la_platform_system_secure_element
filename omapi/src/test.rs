@@ -1031,3 +1031,52 @@ fn open_basic_channel_after_ioerror_on_closed_session() -> Result<()> {
 
     Ok(())
 }
+
+#[gtest]
+fn test_multiple_aidl_readers_isolate_close_sessions() -> Result<()> {
+    init();
+
+    let channel_counter = Arc::new(std::sync::atomic::AtomicI8::new(1));
+    let counter_clone = channel_counter.clone();
+
+    let (se_binder, on_state_change) = build_mock_se(|mock| {
+        mock.expect_isCardPresent().returning(|| Ok(true));
+        mock.expect_openLogicalChannel().times(2).returning(move |_, _| {
+            let num = counter_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(LogicalChannelResponse { channelNumber: num, selectResponse: vec![] })
+        });
+        mock.expect_closeChannel().with(mp::eq(1)).times(1).returning(|_| Ok(()));
+        mock.expect_closeChannel().with(mp::eq(2)).times(1).returning(|_| Ok(()));
+    });
+
+    let reader_arc = Reader::new_arc(
+        &reader_name("ESE0"),
+        WaitForReader(true),
+        mock_system_services(se_binder),
+    )?;
+    on_state_change(true, "init")?;
+    wait_for_connection_state(&reader_arc, true);
+
+    let binder1 = AidlReader::new_native_binder(reader_arc.clone());
+    let binder2 = AidlReader::new_native_binder(reader_arc.clone());
+
+    let session1 = binder1.openSession()?;
+    let session2 = binder2.openSession()?;
+
+    let death_listener = TestListener::new_binder();
+    let channel1 = session1.openLogicalChannel(None, 0x00, &death_listener)?.unwrap();
+    let channel2 = session2.openLogicalChannel(None, 0x00, &death_listener)?.unwrap();
+
+    assert!(!channel1.isClosed()?);
+    assert!(!channel2.isClosed()?);
+
+    // Closing binder1 sessions must not affect session2 / channel2
+    binder1.closeSessions()?;
+
+    assert!(session1.isClosed()?);
+    assert!(channel1.isClosed()?);
+    assert!(!session2.isClosed()?);
+    assert!(!channel2.isClosed()?);
+
+    Ok(())
+}

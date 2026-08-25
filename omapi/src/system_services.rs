@@ -107,6 +107,18 @@ pub enum ClientId {
     Uuids(Vec<Sha1DigestOrUuid>),
 }
 
+impl ClientId {
+    /// Format caller identity as package name or UUID string for statsd logging.
+    pub fn to_metrics_identity(&self) -> String {
+        match self {
+            ClientId::PackageInfo(package_infos) => {
+                package_infos.first().map(|p| p.package_name.clone()).unwrap_or_default()
+            }
+            ClientId::Uuids(uuids) => uuids.first().map(hex::encode).unwrap_or_default(),
+        }
+    }
+}
+
 impl Display for ClientId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -121,5 +133,52 @@ impl Display for ClientId {
                 write!(f, "system_uuid: [{}]", uuids.iter().map(hex::encode).join("\n"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use googletest::prelude::*;
+    use googletest::test as gtest;
+
+    #[gtest]
+    fn test_client_id_to_metrics_identity() {
+        let pkg = ClientId::PackageInfo(vec![PackageInfo {
+            package_name: "com.google.android.gms".to_string(),
+            sha1s: vec![],
+            sha256s: vec![],
+        }]);
+        assert_that!(pkg.to_metrics_identity(), eq("com.google.android.gms"));
+
+        let multi_pkg = ClientId::PackageInfo(vec![
+            PackageInfo {
+                package_name: "com.first.app".to_string(),
+                sha1s: vec![],
+                sha256s: vec![],
+            },
+            PackageInfo {
+                package_name: "com.second.app".to_string(),
+                sha1s: vec![],
+                sha256s: vec![],
+            },
+        ]);
+        assert_that!(multi_pkg.to_metrics_identity(), eq("com.first.app"));
+
+        let empty_pkg = ClientId::PackageInfo(vec![]);
+        assert_that!(empty_pkg.to_metrics_identity(), eq(""));
+
+        let uuid = ClientId::Uuids(vec![Sha1DigestOrUuid([0x01; 20])]);
+        assert_that!(uuid.to_metrics_identity(), eq("0101010101010101010101010101010101010101"));
+
+        let multi_uuid =
+            ClientId::Uuids(vec![Sha1DigestOrUuid([0x01; 20]), Sha1DigestOrUuid([0x02; 20])]);
+        assert_that!(
+            multi_uuid.to_metrics_identity(),
+            eq("0101010101010101010101010101010101010101")
+        );
+
+        let empty_uuid = ClientId::Uuids(vec![]);
+        assert_that!(empty_uuid.to_metrics_identity(), eq(""));
     }
 }

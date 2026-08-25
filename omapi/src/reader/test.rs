@@ -646,6 +646,70 @@ fn closing_session_closes_channels() -> Result<()> {
 }
 
 #[gtest]
+fn test_prepare_close_sessions_for_isolates_sessions() -> Result<()> {
+    init();
+
+    let channel_counter = std::sync::Arc::new(std::sync::atomic::AtomicI8::new(1));
+    let se_binder = mock_se(move |mock| {
+        mock.expect_isCardPresent().returning(|| Ok(true));
+        let counter = channel_counter.clone();
+        mock.expect_openLogicalChannel().times(2).returning(move |_, _| {
+            let channel_number = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(LogicalChannelResponse { channelNumber: channel_number, selectResponse: vec![] })
+        });
+        mock.expect_closeChannel().with(mp::eq(1)).times(1).returning(|_| Ok(()));
+        mock.expect_closeChannel().with(mp::eq(2)).times(1).returning(|_| Ok(()));
+    });
+
+    let system_services = mock_system_services(
+        Ok(se_binder),
+        SeSecurityProfile { use_ara_applet: false, use_arf: true, full_access: true },
+        Ok(vec![]),
+        Ok(false),
+        |mock| {
+            mock.expect_get_client_id().returning(|| Ok(ClientId::PackageInfo(vec![])));
+        },
+    );
+
+    let reader_arc = Reader::new_arc("se_name", WaitForReader(false), system_services)?;
+    wait_for_connection_state(&reader_arc, true);
+    let mut reader = reader_arc.lock().unwrap();
+
+    let session1 = test_open_session(&mut reader)?;
+    let session2 = test_open_session(&mut reader)?;
+
+    let (Some(channel1), _) =
+        test_open_logical_channel(&mut reader, session1, DEFAULT_AID, TEST_P2)?
+    else {
+        panic!("Should get a channel ID for session1")
+    };
+    let (Some(channel2), _) =
+        test_open_logical_channel(&mut reader, session2, DEFAULT_AID, TEST_P2)?
+    else {
+        panic!("Should get a channel ID for session2")
+    };
+
+    assert!(!reader.is_channel_closed(channel1));
+    assert!(!reader.is_channel_closed(channel2));
+
+    let mut target_sessions = HashSet::new();
+    target_sessions.insert(session1);
+    let (closed_cids, se_hal, is_connected) = reader.prepare_close_sessions_for(&target_sessions);
+    if is_connected {
+        for cid in closed_cids.into_iter().rev() {
+            crate::terminal::Terminal::execute_close_channel(&se_hal, cid, true);
+        }
+    }
+
+    assert!(reader.is_channel_closed(channel1));
+    assert!(!reader.is_channel_closed(channel2));
+    assert!(reader.is_session_closed(session1));
+    assert!(!reader.is_session_closed(session2));
+
+    Ok(())
+}
+
+#[gtest]
 fn test_uicc_basic_channel_restriction_denied() -> Result<()> {
     init();
 
