@@ -134,12 +134,10 @@ rust_binary {
         (true, default): [
             "omapi.rc",
             "hal_uuid_map_config_default",
-            "SecureElement",
         ],
         (default, true): [
             "omapi.rc",
             "hal_uuid_map_config_default",
-            "SecureElement",
         ],
         (default, default): [
             "omapi.rc",
